@@ -1,0 +1,185 @@
+import React, { useState } from 'react';
+import { Monitor, Play, Usb } from 'lucide-react';
+import type { ConnectedDeviceInfo, ConnectionMode, ConnectionPhase, VirtualDisplayProfile } from '../types/secondex';
+
+interface ConnectionSettingsContentProps {
+  mode: ConnectionMode;
+  phase: ConnectionPhase;
+  profile: VirtualDisplayProfile;
+  profiles: VirtualDisplayProfile[];
+  deviceInfo: ConnectedDeviceInfo | null;
+  onUpdateProfile: (profile: VirtualDisplayProfile) => void;
+  onConnectUsb: () => void;
+  onStartDemo: () => void;
+  onDisconnect: () => void;
+}
+
+export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps> = ({
+  mode,
+  phase,
+  profile,
+  profiles,
+  deviceInfo,
+  onUpdateProfile,
+  onConnectUsb,
+  onStartDemo,
+  onDisconnect,
+}) => {
+  const [customWidth, setCustomWidth] = useState(profile.width);
+  const [customHeight, setCustomHeight] = useState(profile.height);
+  const [customDpi, setCustomDpi] = useState(profile.dpi);
+  const [bitRateMbps, setBitRateMbps] = useState(profile.bitRateMbps);
+
+  const applyCustomProfile = () => {
+    onUpdateProfile({
+      id: 'custom',
+      label: `${customWidth} × ${customHeight} · Personalizado`,
+      width: Math.max(800, Math.min(3840, customWidth)),
+      height: Math.max(600, Math.min(2160, customHeight)),
+      dpi: Math.max(120, Math.min(480, customDpi)),
+      bitRateMbps,
+      maxFps: 60,
+      vdSystemDecorations: profile.vdSystemDecorations,
+    });
+  };
+
+  return (
+    <div className="dex-scrollbar flex h-full flex-col gap-5 overflow-y-auto p-5 text-sm">
+      {deviceInfo && mode === 'usb' && phase === 'streaming' && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 text-xs">
+          <div className="font-semibold text-emerald-300">Dispositivo USB Activo</div>
+          <div className="mt-1.5 grid grid-cols-2 gap-y-1 text-slate-300">
+            <span>Modelo: {deviceInfo.model}</span>
+            <span className="font-mono text-right">Android {deviceInfo.androidVersion}</span>
+            <span>Serial: {deviceInfo.serial}</span>
+            <span className="font-mono text-right">
+              {deviceInfo.batteryLevel !== null ? `Batería ${deviceInfo.batteryLevel}%` : 'USB conectado'}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+          <Monitor className="h-3.5 w-3.5 text-blue-400" />
+          <span>Perfiles de Pantalla Virtual</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {profiles.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => {
+                setCustomWidth(p.width);
+                setCustomHeight(p.height);
+                setCustomDpi(p.dpi);
+                setBitRateMbps(p.bitRateMbps);
+                onUpdateProfile(p);
+              }}
+              className={`rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                profile.id === p.id
+                  ? 'border-blue-400 bg-blue-500/20 text-white'
+                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.06]'
+              }`}
+            >
+              <div className="font-mono font-semibold">
+                {p.width}×{p.height}
+              </div>
+              <div className="text-[11px] text-slate-400">{p.dpi} DPI</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 text-xs">
+        <label className="space-y-1">
+          <span className="text-slate-400">Ancho (px)</span>
+          <input
+            type="number"
+            value={customWidth}
+            onChange={(e) => setCustomWidth(Number(e.target.value))}
+            className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-blue-400"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-slate-400">Alto (px)</span>
+          <input
+            type="number"
+            value={customHeight}
+            onChange={(e) => setCustomHeight(Number(e.target.value))}
+            className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-blue-400"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-slate-400">Densidad (DPI)</span>
+          <input
+            type="number"
+            value={customDpi}
+            onChange={(e) => setCustomDpi(Number(e.target.value))}
+            className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-blue-400"
+          />
+        </label>
+        <label className="space-y-1">
+          <span className="text-slate-400">Bitrate (Mbps)</span>
+          <input
+            type="number"
+            min={2}
+            max={24}
+            value={bitRateMbps}
+            onChange={(e) => setBitRateMbps(Number(e.target.value))}
+            className="w-full rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 font-mono text-slate-100 outline-none focus:border-blue-400"
+          />
+        </label>
+      </div>
+
+      <div className="flex items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={profile.vdSystemDecorations}
+            onChange={(e) =>
+              onUpdateProfile({ ...profile, vdSystemDecorations: e.target.checked })
+            }
+            className="h-4 w-4 rounded border-white/20 bg-white/10 accent-blue-500"
+          />
+          <span>Mostrar decoraciones de ventana Android</span>
+        </label>
+        <button
+          type="button"
+          onClick={applyCustomProfile}
+          className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap"
+        >
+          Aplicar medidas
+        </button>
+      </div>
+
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-white/10 pt-4">
+        <button
+          type="button"
+          onClick={onConnectUsb}
+          className="flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-500 whitespace-nowrap"
+        >
+          <Usb className="h-3.5 w-3.5" />
+          <span>{phase === 'streaming' ? 'Reconectar Display USB' : 'Conectar por USB'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={onStartDemo}
+          className="flex items-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap"
+        >
+          <Play className="h-3.5 w-3.5 text-blue-400" />
+          <span>Simulador</span>
+        </button>
+        {(phase === 'streaming' || mode === 'demo') && (
+          <button
+            type="button"
+            onClick={onDisconnect}
+            className="ml-auto rounded-xl px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-500/15 whitespace-nowrap"
+          >
+            Desconectar
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

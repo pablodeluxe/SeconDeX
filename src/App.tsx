@@ -1,0 +1,809 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AppWindow,
+  Keyboard,
+  Monitor,
+  MousePointer2,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  AndroidKeyCode,
+  AndroidMotionEventAction,
+  AndroidMotionEventButton,
+} from '@yume-chan/scrcpy';
+import { ConnectionSettingsContent } from './components/ConnectionSettingsContent';
+import { DexAppLauncher } from './components/DexAppLauncher';
+import { DexTaskbar } from './components/DexTaskbar';
+import { FloatingWindow } from './components/FloatingWindow';
+import { TrackpadPanel } from './components/TrackpadPanel';
+import { CapturesPanel, ClipboardPanel } from './components/UtilityPanels';
+import { VirtualKeyboardPanel } from './components/VirtualKeyboardPanel';
+import { VirtualMonitorViewport } from './components/VirtualMonitorViewport';
+import {
+  createInitialWindows,
+  DEFAULT_DEMO_APPS,
+  VIRTUAL_DISPLAY_PROFILES,
+  WALLPAPER_URL,
+} from './data/presets';
+import {
+  isWebUsbEnvironmentSupported,
+  mapBrowserKeyToAndroid,
+  UsbVirtualDisplaySession,
+} from './services/usbVirtualDisplay';
+import type {
+  AndroidAppEntry,
+  CaptureEntry,
+  ConnectedDeviceInfo,
+  ConnectionMode,
+  ConnectionPhase,
+  DemoVirtualAppState,
+  FloatingWindowState,
+  StreamMetrics,
+  TouchRipple,
+  VirtualDisplayProfile,
+  WindowId,
+} from './types/secondex';
+
+const PROFILE_STORAGE_KEY = 'secondex.virtualDisplayProfile.v1';
+
+export default function App() {
+  const [windows, setWindows] = useState<Record<WindowId, FloatingWindowState>>(() =>
+    createInitialWindows(
+      typeof window !== 'undefined' ? window.innerWidth : 1440,
+      typeof window !== 'undefined' ? window.innerHeight : 900
+    )
+  );
+  const [focusedWindow, setFocusedWindow] = useState<WindowId>('virtual-monitor');
+  const zCounterRef = useRef(30);
+
+  const [profile, setProfile] = useState<VirtualDisplayProfile>(() => {
+    try {
+      const saved = localStorage.getItem(PROFILE_STORAGE_KEY);
+      if (saved) {
+        return JSON.parse(saved) as VirtualDisplayProfile;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return VIRTUAL_DISPLAY_PROFILES[0];
+  });
+
+  const [mode, setMode] = useState<ConnectionMode>('usb');
+  const [phase, setPhase] = useState<ConnectionPhase>('disconnected');
+  const [phaseDetail, setPhaseDetail] = useState('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [deviceInfo, setDeviceInfo] = useState<ConnectedDeviceInfo | null>(null);
+  const [metrics, setMetrics] = useState<StreamMetrics | null>(null);
+  const [apps, setApps] = useState<AndroidAppEntry[]>(DEFAULT_DEMO_APPS);
+  const [isLauncherOpen, setIsLauncherOpen] = useState(false);
+  const [deviceClipboard, setDeviceClipboard] = useState('');
+  const [captures, setCaptures] = useState<CaptureEntry[]>([]);
+  const [ripples, setRipples] = useState<TouchRipple[]>([]);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [wallpaperFailed, setWallpaperFailed] = useState(false);
+
+  const [demoState, setDemoState] = useState<DemoVirtualAppState>({
+    activeAppPackage: 'com.android.chrome',
+    openWindows: ['com.android.chrome'],
+    notesText:
+      'Notas rápidas en la pantalla virtual secundaria.\nPodés escribir desde tu teclado físico o abrir el Teclado Virtual desde la barra inferior.',
+    browserUrl: 'https://secondex.local/virtual-display',
+    terminalLines: [
+      'SeconDex Virtual Display Shell',
+      'Display #2 asignado · 1920x1080 @ 240 DPI',
+    ],
+    calculatorExpr: '',
+    calculatorResult: '0',
+    filesFilter: '',
+  });
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const monitorContainerRef = useRef<HTMLDivElement | null>(null);
+  const usbSessionRef = useRef<UsbVirtualDisplaySession | null>(null);
+  const rippleIdRef = useRef(1);
+
+  const envCheck = useMemo(() => isWebUsbEnvironmentSupported(), []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? null : curr));
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    } catch {
+      // ignore
+    }
+  }, [profile]);
+
+  useEffect(() => {
+    return () => {
+      void usbSessionRef.current?.disconnect();
+    };
+  }, []);
+
+  const focusWindow = useCallback((id: WindowId) => {
+    zCounterRef.current += 1;
+    const nextZ = zCounterRef.current;
+    setFocusedWindow(id);
+    setWindows((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], zIndex: nextZ, isMinimized: false },
+    }));
+  }, []);
+
+  const openWindow = useCallback((id: WindowId) => {
+    zCounterRef.current += 1;
+    const nextZ = zCounterRef.current;
+    setFocusedWindow(id);
+    setWindows((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], isOpen: true, isMinimized: false, zIndex: nextZ },
+    }));
+  }, []);
+
+  const toggleWindow = useCallback(
+    (id: WindowId) => {
+      setWindows((prev) => {
+        const win = prev[id];
+        if (!win.isOpen || win.isMinimized) {
+          zCounterRef.current += 1;
+          setFocusedWindow(id);
+          return {
+            ...prev,
+            [id]: { ...win, isOpen: true, isMinimized: false, zIndex: zCounterRef.current },
+          };
+        }
+        return {
+          ...prev,
+          [id]: { ...win, isMinimized: true },
+        };
+      });
+    },
+    []
+  );
+
+  const handleTaskbarWindowClick = useCallback(
+    (id: WindowId) => {
+      setWindows((prev) => {
+        const win = prev[id];
+        if (win.isMinimized || focusedWindow !== id) {
+          zCounterRef.current += 1;
+          setFocusedWindow(id);
+          return {
+            ...prev,
+            [id]: { ...win, isOpen: true, isMinimized: false, zIndex: zCounterRef.current },
+          };
+        }
+        return {
+          ...prev,
+          [id]: { ...win, isMinimized: true },
+        };
+      });
+    },
+    [focusedWindow]
+  );
+
+  const moveWindow = useCallback((id: WindowId, x: number, y: number) => {
+    setWindows((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], x, y },
+    }));
+  }, []);
+
+  const resizeWindow = useCallback(
+    (id: WindowId, x: number, y: number, width: number, height: number) => {
+      setWindows((prev) => ({
+        ...prev,
+        [id]: { ...prev[id], x, y, width, height },
+      }));
+    },
+    []
+  );
+
+  const minimizeWindow = useCallback((id: WindowId) => {
+    setWindows((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], isMinimized: true },
+    }));
+  }, []);
+
+  const toggleMaximizeWindow = useCallback((id: WindowId) => {
+    setWindows((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], isMaximized: !prev[id].isMaximized },
+    }));
+  }, []);
+
+  const closeWindow = useCallback((id: WindowId) => {
+    setWindows((prev) => ({
+      ...prev,
+      [id]: { ...prev[id], isOpen: false, isMaximized: false },
+    }));
+  }, []);
+
+  const spawnRipple = useCallback((normX: number, normY: number, kind: 'tap' | 'right-click') => {
+    const id = rippleIdRef.current++;
+    setRipples((prev) => [...prev, { id, xPct: normX * 100, yPct: normY * 100, kind }]);
+    window.setTimeout(() => {
+      setRipples((prev) => prev.filter((r) => r.id !== id));
+    }, 550);
+  }, []);
+
+  const handleDisconnect = useCallback(async () => {
+    await usbSessionRef.current?.disconnect();
+    usbSessionRef.current = null;
+    setMode('usb');
+    setPhase('disconnected');
+    setPhaseDetail('');
+    setDeviceInfo(null);
+    setMetrics(null);
+    setApps(DEFAULT_DEMO_APPS);
+  }, []);
+
+  const handleConnectUsb = useCallback(async () => {
+    if (!canvasRef.current) return;
+    await usbSessionRef.current?.disconnect();
+    setMode('usb');
+    setErrorMessage(null);
+    setMetrics(null);
+    openWindow('virtual-monitor');
+
+    const session = new UsbVirtualDisplaySession();
+    usbSessionRef.current = session;
+
+    try {
+      await session.connectAndStartVirtualDisplay(canvasRef.current, profile, {
+        onPhaseChange: (nextPhase, detail) => {
+          setPhase(nextPhase);
+          if (detail !== undefined) setPhaseDetail(detail);
+        },
+        onDeviceInfo: (info) => setDeviceInfo(info),
+        onAppsDiscovered: (discovered) => {
+          if (discovered.length > 0) setApps(discovered);
+        },
+        onMetrics: (m) => setMetrics(m),
+        onClipboardFromDevice: (text) => {
+          setDeviceClipboard(text);
+          showToast('Portapapeles actualizado desde el dispositivo');
+        },
+        onError: (msg) => {
+          setErrorMessage(msg);
+          setPhase('error');
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setPhase('disconnected');
+      setPhaseDetail('');
+    }
+  }, [openWindow, profile, showToast]);
+
+  const handleStartDemo = useCallback(() => {
+    void usbSessionRef.current?.disconnect();
+    usbSessionRef.current = null;
+    setErrorMessage(null);
+    setMode('demo');
+    setPhase('disconnected');
+    setApps(DEFAULT_DEMO_APPS);
+    openWindow('virtual-monitor');
+    showToast('Simulador de pantalla virtual DeX iniciado');
+  }, [openWindow, showToast]);
+
+  const handlePointerAction = useCallback(
+    (action: AndroidMotionEventAction, normX: number, normY: number, button: number) => {
+      if (action === AndroidMotionEventAction.Down) {
+        spawnRipple(normX, normY, 'tap');
+      }
+      if (mode === 'usb' && phase === 'streaming') {
+        void usbSessionRef.current?.injectPointer(action, normX, normY, button);
+      }
+    },
+    [mode, phase, spawnRipple]
+  );
+
+  const handleWheelScroll = useCallback(
+    (normX: number, normY: number, deltaX: number, deltaY: number) => {
+      if (mode === 'usb' && phase === 'streaming') {
+        const sx = Math.max(-1, Math.min(1, -deltaX / 120));
+        const sy = Math.max(-1, Math.min(1, -deltaY / 120));
+        void usbSessionRef.current?.injectScroll(normX, normY, sx, sy);
+      }
+    },
+    [mode, phase]
+  );
+
+  const handleGestureSwipe = useCallback(
+    (fromX: number, fromY: number, toX: number, toY: number) => {
+      spawnRipple(fromX, fromY, 'tap');
+      if (mode === 'usb' && phase === 'streaming') {
+        const session = usbSessionRef.current;
+        if (!session) return;
+        const steps = 8;
+        void (async () => {
+          await session.injectPointer(
+            AndroidMotionEventAction.Down,
+            fromX,
+            fromY,
+            AndroidMotionEventButton.Primary
+          );
+          for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            await session.injectPointer(
+              AndroidMotionEventAction.Move,
+              fromX + (toX - fromX) * t,
+              fromY + (toY - fromY) * t,
+              AndroidMotionEventButton.Primary
+            );
+            await new Promise((r) => setTimeout(r, 14));
+          }
+          await session.injectPointer(
+            AndroidMotionEventAction.Up,
+            toX,
+            toY,
+            AndroidMotionEventButton.Primary
+          );
+        })();
+      } else if (mode === 'demo') {
+        showToast('Gesto táctil enviado al display virtual');
+      }
+    },
+    [mode, phase, showToast, spawnRipple]
+  );
+
+  const handleTypeText = useCallback(
+    (text: string) => {
+      if (mode === 'usb' && phase === 'streaming') {
+        void usbSessionRef.current?.injectText(text);
+        return;
+      }
+      if (mode === 'demo') {
+        setDemoState((prev) => {
+          if (prev.activeAppPackage === 'com.google.android.apps.docs') {
+            return { ...prev, notesText: prev.notesText + text };
+          }
+          if (prev.activeAppPackage === 'com.android.chrome') {
+            return { ...prev, browserUrl: prev.browserUrl + text };
+          }
+          return prev;
+        });
+      }
+    },
+    [mode, phase]
+  );
+
+  const handleSendKeyCode = useCallback(
+    (keyCode: AndroidKeyCode) => {
+      if (mode === 'usb' && phase === 'streaming') {
+        void usbSessionRef.current?.injectKeyCode(keyCode);
+        return;
+      }
+      if (mode === 'demo') {
+        if (keyCode === AndroidKeyCode.Backspace) {
+          setDemoState((prev) => {
+            if (prev.activeAppPackage === 'com.google.android.apps.docs') {
+              return { ...prev, notesText: prev.notesText.slice(0, -1) };
+            }
+            if (prev.activeAppPackage === 'com.android.chrome') {
+              return { ...prev, browserUrl: prev.browserUrl.slice(0, -1) };
+            }
+            return prev;
+          });
+        } else if (keyCode === AndroidKeyCode.Enter) {
+          setDemoState((prev) =>
+            prev.activeAppPackage === 'com.google.android.apps.docs'
+              ? { ...prev, notesText: prev.notesText + '\n' }
+              : prev
+          );
+        } else if (keyCode === AndroidKeyCode.AndroidBack) {
+          setDemoState((prev) => ({ ...prev, activeAppPackage: 'com.android.chrome' }));
+        } else if (keyCode === AndroidKeyCode.AndroidHome) {
+          setIsLauncherOpen(true);
+        }
+      }
+    },
+    [mode, phase]
+  );
+
+  const handleMonitorKeyInput = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (mode !== 'usb' || phase !== 'streaming') return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const mapped = mapBrowserKeyToAndroid(e.key);
+      if (mapped !== null) {
+        e.preventDefault();
+        void usbSessionRef.current?.injectKeyCode(mapped);
+      } else if (e.key.length === 1) {
+        e.preventDefault();
+        void usbSessionRef.current?.injectText(e.key);
+      }
+    },
+    [mode, phase]
+  );
+
+  const handleLaunchAndroidApp = useCallback(
+    (packageName: string) => {
+      openWindow('virtual-monitor');
+      if (mode === 'usb' && phase === 'streaming') {
+        void usbSessionRef.current?.startApp(packageName);
+        showToast(`Abriendo ${packageName} en pantalla virtual`);
+      } else {
+        if (mode !== 'demo') {
+          setMode('demo');
+        }
+        setDemoState((prev) => ({ ...prev, activeAppPackage: packageName }));
+        showToast(`App abierta en pantalla virtual simulada`);
+      }
+    },
+    [mode, openWindow, phase, showToast]
+  );
+
+  const handleTakeSnapshot = useCallback(async () => {
+    if (mode === 'usb' && phase === 'streaming') {
+      const blob = await usbSessionRef.current?.captureSnapshot();
+      const targetCanvas = canvasRef.current;
+      let dataUrl = '';
+      if (blob) {
+        dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(blob);
+        });
+      } else if (targetCanvas) {
+        dataUrl = targetCanvas.toDataURL('image/png');
+      }
+      if (dataUrl) {
+        const entry: CaptureEntry = {
+          id: `${Date.now()}`,
+          dataUrl,
+          width: metrics?.width || profile.width,
+          height: metrics?.height || profile.height,
+          timestamp: Date.now(),
+          sourceLabel: deviceInfo?.model || 'Display Virtual USB',
+        };
+        setCaptures((prev) => [entry, ...prev].slice(0, 16));
+        openWindow('captures');
+        showToast('Captura guardada');
+      }
+      return;
+    }
+
+    if (mode === 'demo') {
+      const offscreen = document.createElement('canvas');
+      offscreen.width = 960;
+      offscreen.height = 540;
+      const ctx = offscreen.getContext('2d');
+      if (ctx) {
+        const grad = ctx.createLinearGradient(0, 0, 960, 540);
+        grad.addColorStop(0, '#0B1221');
+        grad.addColorStop(1, '#152544');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 960, 540);
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = '600 28px Outfit, sans-serif';
+        ctx.fillText('SeconDex · Pantalla Virtual Secundaria', 48, 86);
+        ctx.fillStyle = '#94A3B8';
+        ctx.font = '18px JetBrains Mono, monospace';
+        ctx.fillText(
+          `Display #2 · ${profile.width}x${profile.height} @ ${profile.dpi} DPI · ${demoState.activeAppPackage}`,
+          48,
+          128
+        );
+        const entry: CaptureEntry = {
+          id: `${Date.now()}`,
+          dataUrl: offscreen.toDataURL('image/png'),
+          width: profile.width,
+          height: profile.height,
+          timestamp: Date.now(),
+          sourceLabel: 'Simulador DeX',
+        };
+        setCaptures((prev) => [entry, ...prev].slice(0, 16));
+        openWindow('captures');
+        showToast('Captura del simulador guardada');
+      }
+    }
+  }, [demoState.activeAppPackage, deviceInfo?.model, metrics?.height, metrics?.width, mode, openWindow, phase, profile.dpi, profile.height, profile.width, showToast]);
+
+  const handleToggleFullscreen = useCallback(() => {
+    const el = monitorContainerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else {
+      void el.requestFullscreen().catch(() => undefined);
+    }
+  }, []);
+
+  const handleCopyUrl = useCallback(async () => {
+    await navigator.clipboard.writeText(window.location.href).catch(() => undefined);
+    setCopiedUrl(true);
+    window.setTimeout(() => setCopiedUrl(false), 2000);
+  }, []);
+
+  const desktopShortcuts: {
+    id: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    action: () => void;
+  }[] = [
+    {
+      id: 'shortcut-monitor',
+      label: 'Monitor Virtual',
+      icon: Monitor,
+      action: () => openWindow('virtual-monitor'),
+    },
+    {
+      id: 'shortcut-launcher',
+      label: 'Apps del Teléfono',
+      icon: AppWindow,
+      action: () => setIsLauncherOpen(true),
+    },
+    {
+      id: 'shortcut-keyboard',
+      label: 'Teclado Virtual',
+      icon: Keyboard,
+      action: () => openWindow('keyboard'),
+    },
+    {
+      id: 'shortcut-trackpad',
+      label: 'Trackpad Táctil',
+      icon: MousePointer2,
+      action: () => openWindow('trackpad'),
+    },
+    {
+      id: 'shortcut-usb',
+      label: 'Perfil y USB',
+      icon: SlidersHorizontal,
+      action: () => openWindow('connection'),
+    },
+  ];
+
+  return (
+    <main className="relative h-screen w-screen overflow-hidden bg-[#080C14] text-slate-100">
+      {/* Translucent DeX Atmospheric Wallpaper */}
+      {!wallpaperFailed ? (
+        <img
+          src={WALLPAPER_URL}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          onError={() => setWallpaperFailed(true)}
+          className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover opacity-85"
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_rgba(59,130,246,0.22),_transparent_55%),radial-gradient(ellipse_at_bottom_left,_rgba(30,58,138,0.25),_transparent_55%)]"
+        />
+      )}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#050810]/70 via-transparent to-[#050810]/30"
+      />
+
+      {/* Brand Wordmark Top-Left & Desktop Shortcuts */}
+      <div className="relative z-10 flex h-[calc(100vh-56px)] w-full flex-col justify-between p-5 pointer-events-none">
+        <div className="flex items-center justify-between">
+          <span className="font-display text-lg font-semibold tracking-tight text-white/90 select-none">
+            SeconDex
+          </span>
+        </div>
+
+        <nav
+          aria-label="Accesos directos del escritorio"
+          className="my-auto flex w-24 flex-col gap-3 pointer-events-auto"
+        >
+          {desktopShortcuts.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={item.action}
+                className="group flex flex-col items-center gap-1.5 rounded-xl p-2 text-center transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+              >
+                <div className="dex-glass flex h-11 w-11 items-center justify-center rounded-2xl text-slate-100 transition-transform duration-150 group-hover:scale-105">
+                  <Icon className="h-5 w-5 text-blue-300" />
+                </div>
+                <span className="text-[11px] font-medium leading-tight text-slate-200 drop-shadow">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div />
+      </div>
+
+      {/* Floating Windows Layer */}
+      <FloatingWindow
+        win={windows['virtual-monitor']}
+        isFocused={focusedWindow === 'virtual-monitor'}
+        onFocus={focusWindow}
+        onMove={moveWindow}
+        onResize={resizeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximizeWindow}
+        onClose={closeWindow}
+      >
+        <VirtualMonitorViewport
+          mode={mode}
+          phase={phase}
+          phaseDetail={phaseDetail}
+          errorMessage={errorMessage}
+          profile={profile}
+          profiles={VIRTUAL_DISPLAY_PROFILES}
+          onSelectProfile={setProfile}
+          deviceInfo={deviceInfo}
+          metrics={metrics}
+          canvasRef={canvasRef}
+          containerRef={monitorContainerRef}
+          ripples={ripples}
+          isEmbeddedIframe={envCheck.isEmbeddedIframe}
+          webUsbSupported={envCheck.supported}
+          copiedUrl={copiedUrl}
+          onCopyStandaloneUrl={handleCopyUrl}
+          onConnectUsb={() => void handleConnectUsb()}
+          onStartDemo={handleStartDemo}
+          onDisconnect={() => void handleDisconnect()}
+          onOpenSettings={() => openWindow('connection')}
+          onTakeSnapshot={() => void handleTakeSnapshot()}
+          onToggleFullscreen={handleToggleFullscreen}
+          onPointerAction={handlePointerAction}
+          onWheelScroll={handleWheelScroll}
+          onKeyInput={handleMonitorKeyInput}
+          onBackShortcut={() => handleSendKeyCode(AndroidKeyCode.AndroidBack)}
+          demoState={demoState}
+          onDemoUpdate={setDemoState}
+          onOpenLauncher={() => setIsLauncherOpen(true)}
+        />
+      </FloatingWindow>
+
+      <FloatingWindow
+        win={windows.connection}
+        isFocused={focusedWindow === 'connection'}
+        onFocus={focusWindow}
+        onMove={moveWindow}
+        onResize={resizeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximizeWindow}
+        onClose={closeWindow}
+      >
+        <ConnectionSettingsContent
+          mode={mode}
+          phase={phase}
+          profile={profile}
+          profiles={VIRTUAL_DISPLAY_PROFILES}
+          deviceInfo={deviceInfo}
+          onUpdateProfile={setProfile}
+          onConnectUsb={() => void handleConnectUsb()}
+          onStartDemo={handleStartDemo}
+          onDisconnect={() => void handleDisconnect()}
+        />
+      </FloatingWindow>
+
+      <FloatingWindow
+        win={windows.keyboard}
+        isFocused={focusedWindow === 'keyboard'}
+        onFocus={focusWindow}
+        onMove={moveWindow}
+        onResize={resizeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximizeWindow}
+        onClose={closeWindow}
+      >
+        <VirtualKeyboardPanel
+          onTypeText={handleTypeText}
+          onSendKeyCode={handleSendKeyCode}
+        />
+      </FloatingWindow>
+
+      <FloatingWindow
+        win={windows.trackpad}
+        isFocused={focusedWindow === 'trackpad'}
+        onFocus={focusWindow}
+        onMove={moveWindow}
+        onResize={resizeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximizeWindow}
+        onClose={closeWindow}
+      >
+        <TrackpadPanel
+          onPointerAction={handlePointerAction}
+          onScroll={handleWheelScroll}
+          onGestureSwipe={handleGestureSwipe}
+          onNavAction={(nav) => {
+            if (nav === 'back') handleSendKeyCode(AndroidKeyCode.AndroidBack);
+            if (nav === 'home') handleSendKeyCode(AndroidKeyCode.AndroidHome);
+            if (nav === 'recents') handleSendKeyCode(AndroidKeyCode.AndroidAppSwitch);
+          }}
+        />
+      </FloatingWindow>
+
+      <FloatingWindow
+        win={windows.clipboard}
+        isFocused={focusedWindow === 'clipboard'}
+        onFocus={focusWindow}
+        onMove={moveWindow}
+        onResize={resizeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximizeWindow}
+        onClose={closeWindow}
+      >
+        <ClipboardPanel
+          deviceClipboard={deviceClipboard}
+          onSendClipboardToDevice={(text) => {
+            if (mode === 'usb' && phase === 'streaming') {
+              void usbSessionRef.current?.setDeviceClipboard(text);
+              showToast('Texto enviado al portapapeles del teléfono');
+            } else {
+              setDeviceClipboard(text);
+              showToast('Texto copiado en el portapapeles virtual');
+            }
+          }}
+        />
+      </FloatingWindow>
+
+      <FloatingWindow
+        win={windows.captures}
+        isFocused={focusedWindow === 'captures'}
+        onFocus={focusWindow}
+        onMove={moveWindow}
+        onResize={resizeWindow}
+        onMinimize={minimizeWindow}
+        onToggleMaximize={toggleMaximizeWindow}
+        onClose={closeWindow}
+      >
+        <CapturesPanel
+          captures={captures}
+          onDeleteCapture={(id) =>
+            setCaptures((prev) => prev.filter((item) => item.id !== id))
+          }
+          onTakeSnapshot={() => void handleTakeSnapshot()}
+        />
+      </FloatingWindow>
+
+      {/* DeX App Launcher Drawer */}
+      <DexAppLauncher
+        isOpen={isLauncherOpen}
+        apps={apps}
+        onClose={() => setIsLauncherOpen(false)}
+        onLaunchAndroidApp={handleLaunchAndroidApp}
+        onOpenWindow={openWindow}
+      />
+
+      {/* Transient Feedback Toast */}
+      {toast && (
+        <div
+          role="status"
+          className="dex-glass-elevated fixed bottom-16 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-medium text-slate-100"
+        >
+          {toast}
+        </div>
+      )}
+
+      {/* DeX Bottom Taskbar */}
+      <DexTaskbar
+        windows={windows}
+        focusedWindow={focusedWindow}
+        isLauncherOpen={isLauncherOpen}
+        onToggleLauncher={() => setIsLauncherOpen((o) => !o)}
+        onTaskbarWindowClick={handleTaskbarWindowClick}
+        onToggleWindow={toggleWindow}
+        onAndroidBack={() => handleSendKeyCode(AndroidKeyCode.AndroidBack)}
+        onAndroidHome={() => handleSendKeyCode(AndroidKeyCode.AndroidHome)}
+        onAndroidRecents={() => handleSendKeyCode(AndroidKeyCode.AndroidAppSwitch)}
+        onTakeSnapshot={() => void handleTakeSnapshot()}
+        mode={mode}
+        phase={phase}
+        deviceInfo={deviceInfo}
+      />
+    </main>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SeconDex",
+  "description": "Independent USB virtual secondary display workspace for Android with a translucent Samsung DeX-style desktop, floating windows, taskbar, app launcher, virtual keyboard, and gesture trackpad.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

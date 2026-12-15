@@ -2,6 +2,8 @@
 
 **SeconDex** es un entorno de escritorio web translúcido inspirado en Samsung DeX diseñado exclusivamente para crear, proyectar y controlar una **pantalla virtual secundaria independiente** en dispositivos Android conectados por cable USB, sin reflejar la pantalla física del teléfono ni requerir `scrcpy` ni binarios externos en el servidor.
 
+**Sitio publicado:** [https://secondex.vercel.app/](https://secondex.vercel.app/)
+
 ---
 
 ## Descripción del Proyecto

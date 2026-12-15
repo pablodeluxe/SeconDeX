@@ -1,5 +1,7 @@
 # Documentación Funcional — SeconDex
 
+**Sitio publicado:** [https://secondex.vercel.app/](https://secondex.vercel.app/)
+
 ## 1. Propósito y Alcance
 
 **SeconDex** permite utilizar una computadora como monitor secundario interactivo para un teléfono Android a través de un cable USB, sin duplicar ni reflejar lo que ocurre en la pantalla principal del teléfono. Su objetivo es ofrecer una experiencia de escritorio de productividad inspirada en Samsung DeX directamente desde el navegador web.

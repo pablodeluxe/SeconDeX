@@ -1,5 +1,7 @@
 # Documentación Técnica — SeconDex
 
+**Despliegue en producción:** [https://secondex.vercel.app/](https://secondex.vercel.app/)
+
 ## 1. Arquitectura General del Sistema
 
 SeconDex es una aplicación web full-stack construida con **React 19 + TypeScript + Tailwind CSS v4** en el frontend y un servidor **Node.js + Express + WebSocket (`ws`)** con integración de **Vite** en desarrollo.

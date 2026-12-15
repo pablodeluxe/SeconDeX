@@ -4,44 +4,48 @@ export const WALLPAPER_URL = '/src/assets/images/secondex_wallpaper_179734211654
 
 export const VIRTUAL_DISPLAY_PROFILES: VirtualDisplayProfile[] = [
   {
+    id: 'hd-desktop',
+    label: '1280 × 720 · HD DeX Fluido',
+    width: 1280,
+    height: 720,
+    dpi: 144,
+    bitRateMbps: 8,
+    maxFps: 60,
+    vdSystemDecorations: true,
+    forceFreeform: true,
+  },
+  {
+    id: 'hd-plus-desktop',
+    label: '1600 × 900 · HD+ Escritorio',
+    width: 1600,
+    height: 900,
+    dpi: 150,
+    bitRateMbps: 8,
+    maxFps: 60,
+    vdSystemDecorations: true,
+    forceFreeform: true,
+  },
+  {
     id: 'fhd-desktop',
     label: '1920 × 1080 · Full HD DeX',
     width: 1920,
     height: 1080,
-    dpi: 240,
-    bitRateMbps: 8,
-    maxFps: 60,
-    vdSystemDecorations: true,
-  },
-  {
-    id: 'hd-compact',
-    label: '1600 × 900 · HD+ Fluido',
-    width: 1600,
-    height: 900,
-    dpi: 200,
-    bitRateMbps: 6,
-    maxFps: 60,
-    vdSystemDecorations: true,
-  },
-  {
-    id: 'qhd-studio',
-    label: '2560 × 1440 · QHD Alta Densidad',
-    width: 2560,
-    height: 1440,
-    dpi: 280,
-    bitRateMbps: 12,
-    maxFps: 60,
-    vdSystemDecorations: true,
-  },
-  {
-    id: 'ultrawide-dex',
-    label: '2560 × 1080 · Ultrawide 21:9',
-    width: 2560,
-    height: 1080,
-    dpi: 220,
+    dpi: 160,
     bitRateMbps: 10,
     maxFps: 60,
     vdSystemDecorations: true,
+    forceFreeform: true,
+  },
+  {
+    id: 'ultrawide-dex',
+    label: '1920 × 810 · Ultrawide 21:9',
+    width: 1920,
+    height: 810,
+    dpi: 150,
+    bitRateMbps: 10,
+    maxFps: 60,
+    vdSystemDecorations: true,
+    forceFreeform: true,
   },
 ];
 
@@ -85,10 +89,10 @@ export const DEFAULT_DEMO_APPS: AndroidAppEntry[] = [
 ];
 
 export function createInitialWindows(viewportW: number, viewportH: number): Record<WindowId, FloatingWindowState> {
-  const monitorW = Math.min(1040, Math.max(720, Math.round(viewportW * 0.72)));
-  const monitorH = Math.min(640, Math.max(440, Math.round((monitorW * 9) / 16) + 44));
+  const monitorW = Math.min(1180, Math.max(780, Math.round(viewportW * 0.80)));
+  const monitorH = Math.min(720, Math.max(480, Math.round((monitorW * 9) / 16) + 44));
   const monitorX = Math.max(24, Math.round((viewportW - monitorW) / 2));
-  const monitorY = Math.max(20, Math.round((viewportH - 56 - monitorH) / 2));
+  const monitorY = Math.max(16, Math.round((viewportH - 56 - monitorH) / 2));
 
   return {
     'virtual-monitor': {
@@ -99,7 +103,7 @@ export function createInitialWindows(viewportW: number, viewportH: number): Reco
       width: monitorW,
       height: monitorH,
       minWidth: 560,
-      minHeight: 360,
+      minHeight: 380,
       isOpen: true,
       isMinimized: false,
       isMaximized: false,
@@ -108,10 +112,10 @@ export function createInitialWindows(viewportW: number, viewportH: number): Reco
     connection: {
       id: 'connection',
       title: 'Conexión USB y Perfil Virtual',
-      x: Math.max(24, Math.round((viewportW - 480) / 2)),
-      y: Math.max(32, Math.round((viewportH - 56 - 440) / 2)),
-      width: 480,
-      height: 450,
+      x: Math.max(24, Math.round((viewportW - 490) / 2)),
+      y: Math.max(32, Math.round((viewportH - 56 - 480) / 2)),
+      width: 490,
+      height: 490,
       minWidth: 400,
       minHeight: 380,
       isOpen: false,

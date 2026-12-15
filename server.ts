@@ -18,19 +18,6 @@ interface BridgeRoom {
 
 const bridgeRooms = new Map<string, BridgeRoom>();
 
-function resolveScrcpyServerPath(): string | null {
-  const candidates = [
-    path.resolve(__dirname, 'node_modules/@yume-chan/fetch-scrcpy-server/server.bin'),
-    path.resolve(__dirname, 'public/scrcpy-server-v3.3.3.bin'),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
 async function startServer() {
   const app = express();
   const server = http.createServer(app);
@@ -38,25 +25,10 @@ async function startServer() {
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
-    const serverPath = resolveScrcpyServerPath();
     res.json({
       ok: true,
-      scrcpyVersion: '3.3.3',
-      hasScrcpyServer: Boolean(serverPath),
+      mode: 'pure-adb-webusb',
     });
-  });
-
-  app.get('/api/scrcpy-server', (_req, res) => {
-    const serverPath = resolveScrcpyServerPath();
-    if (!serverPath) {
-      res.status(404).json({
-        error: 'No se encontró el binario scrcpy-server. Ejecutá npm run postinstall.',
-      });
-      return;
-    }
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-    fs.createReadStream(serverPath).pipe(res);
   });
 
   app.get('/api/bridge-info', (req, res) => {

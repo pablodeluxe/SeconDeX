@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
 import { ArrowLeft, Circle, CornerDownLeft, Delete, Square, Volume1, Volume2 } from 'lucide-react';
-import { AndroidKeyCode } from '@yume-chan/scrcpy';
+import { AndroidKey, type AndroidKeyCodeValue } from '../types/secondex';
 
 interface VirtualKeyboardPanelProps {
   onTypeText: (text: string) => void;
-  onSendKeyCode: (keyCode: AndroidKeyCode) => void;
+  onSendKeyCode: (keyCode: AndroidKeyCodeValue) => void;
 }
 
 const ROWS = [
@@ -33,7 +33,7 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.AndroidBack)}
+            onClick={() => onSendKeyCode(AndroidKey.Back)}
             className="flex items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 py-1 text-xs text-slate-200 hover:bg-white/15"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
@@ -41,7 +41,7 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.AndroidHome)}
+            onClick={() => onSendKeyCode(AndroidKey.Home)}
             className="flex items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 py-1 text-xs text-slate-200 hover:bg-white/15"
           >
             <Circle className="h-3.5 w-3.5" />
@@ -49,7 +49,7 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.AndroidAppSwitch)}
+            onClick={() => onSendKeyCode(AndroidKey.AppSwitch)}
             className="flex items-center gap-1 rounded-lg bg-white/[0.06] px-2.5 py-1 text-xs text-slate-200 hover:bg-white/15"
           >
             <Square className="h-3 w-3" />
@@ -59,21 +59,21 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.Escape)}
+            onClick={() => onSendKeyCode(AndroidKey.Escape)}
             className="rounded-lg bg-white/[0.06] px-2.5 py-1 font-mono text-xs text-slate-200 hover:bg-white/15"
           >
             Esc
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.Tab)}
+            onClick={() => onSendKeyCode(AndroidKey.Tab)}
             className="rounded-lg bg-white/[0.06] px-2.5 py-1 font-mono text-xs text-slate-200 hover:bg-white/15"
           >
             Tab
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.VolumeDown)}
+            onClick={() => onSendKeyCode(AndroidKey.VolumeDown)}
             aria-label="Bajar volumen"
             className="rounded-lg bg-white/[0.06] p-1.5 text-slate-200 hover:bg-white/15"
           >
@@ -81,7 +81,7 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.VolumeUp)}
+            onClick={() => onSendKeyCode(AndroidKey.VolumeUp)}
             aria-label="Subir volumen"
             className="rounded-lg bg-white/[0.06] p-1.5 text-slate-200 hover:bg-white/15"
           >
@@ -128,7 +128,7 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.Backspace)}
+            onClick={() => onSendKeyCode(AndroidKey.Backspace)}
             aria-label="Borrar"
             className="col-span-2 flex h-8 items-center justify-center gap-1 rounded-lg border border-white/10 bg-white/[0.06] text-xs text-slate-200 hover:bg-white/15"
           >
@@ -136,7 +136,7 @@ export const VirtualKeyboardPanel: React.FC<VirtualKeyboardPanelProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => onSendKeyCode(AndroidKeyCode.Enter)}
+            onClick={() => onSendKeyCode(AndroidKey.Enter)}
             aria-label="Enter"
             className="col-span-2 flex h-8 items-center justify-center gap-1 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-500"
           >

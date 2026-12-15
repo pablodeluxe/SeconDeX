@@ -1,14 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Circle, Square } from 'lucide-react';
-import { AndroidMotionEventAction, AndroidMotionEventButton } from '@yume-chan/scrcpy';
+import type { PointerAction } from '../types/secondex';
 
 interface TrackpadPanelProps {
-  onPointerAction: (
-    action: AndroidMotionEventAction,
-    normX: number,
-    normY: number,
-    button: number
-  ) => void;
+  onPointerAction: (action: PointerAction, normX: number, normY: number) => void;
   onScroll: (normX: number, normY: number, deltaX: number, deltaY: number) => void;
   onGestureSwipe: (fromX: number, fromY: number, toX: number, toY: number) => void;
   onNavAction: (action: 'back' | 'home' | 'recents') => void;
@@ -45,8 +40,6 @@ export const TrackpadPanel: React.FC<TrackpadPanelProps> = ({
     const nextY = Math.max(0.02, Math.min(0.98, cursorRef.current.y + dy / Math.max(120, rect.height)));
     cursorRef.current = { x: nextX, y: nextY };
     setCursorUi({ x: Math.round(nextX * 100), y: Math.round(nextY * 100) });
-
-    onPointerAction(AndroidMotionEventAction.HoverMove, nextX, nextY, AndroidMotionEventButton.None);
   };
 
   const handlePadUp = () => {
@@ -55,10 +48,8 @@ export const TrackpadPanel: React.FC<TrackpadPanelProps> = ({
     lastTouchRef.current = null;
     if (wasTap) {
       const { x, y } = cursorRef.current;
-      onPointerAction(AndroidMotionEventAction.Down, x, y, AndroidMotionEventButton.Primary);
-      window.setTimeout(() => {
-        onPointerAction(AndroidMotionEventAction.Up, x, y, AndroidMotionEventButton.Primary);
-      }, 35);
+      onPointerAction('down', x, y);
+      onPointerAction('up', x, y);
     }
   };
 

@@ -7,10 +7,21 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import {
-  AndroidKeyCode,
-  AndroidMotionEventAction,
-  AndroidMotionEventButton,
-} from '@yume-chan/scrcpy';
+  AndroidKey,
+  type AndroidAppEntry,
+  type AndroidKeyCodeValue,
+  type CaptureEntry,
+  type ConnectedDeviceInfo,
+  type ConnectionMode,
+  type ConnectionPhase,
+  type DemoVirtualAppState,
+  type FloatingWindowState,
+  type PointerAction,
+  type StreamMetrics,
+  type TouchRipple,
+  type VirtualDisplayProfile,
+  type WindowId,
+} from './types/secondex';
 import { ConnectionSettingsContent } from './components/ConnectionSettingsContent';
 import { DexAppLauncher } from './components/DexAppLauncher';
 import { DexTaskbar } from './components/DexTaskbar';
@@ -30,19 +41,6 @@ import {
   mapBrowserKeyToAndroid,
   UsbVirtualDisplaySession,
 } from './services/usbVirtualDisplay';
-import type {
-  AndroidAppEntry,
-  CaptureEntry,
-  ConnectedDeviceInfo,
-  ConnectionMode,
-  ConnectionPhase,
-  DemoVirtualAppState,
-  FloatingWindowState,
-  StreamMetrics,
-  TouchRipple,
-  VirtualDisplayProfile,
-  WindowId,
-} from './types/secondex';
 
 const PROFILE_STORAGE_KEY = 'secondex.virtualDisplayProfile.v1';
 
@@ -60,7 +58,12 @@ export default function App() {
     try {
       const saved = localStorage.getItem(PROFILE_STORAGE_KEY);
       if (saved) {
-        return JSON.parse(saved) as VirtualDisplayProfile;
+        const parsed = JSON.parse(saved) as Partial<VirtualDisplayProfile>;
+        return {
+          ...VIRTUAL_DISPLAY_PROFILES[0],
+          ...parsed,
+          forceFreeform: parsed.forceFreeform ?? true,
+        };
       }
     } catch {
       // ignore storage errors
@@ -84,14 +87,40 @@ export default function App() {
   const [wallpaperFailed, setWallpaperFailed] = useState(false);
 
   const [demoState, setDemoState] = useState<DemoVirtualAppState>({
-    activeAppPackage: 'com.android.chrome',
-    openWindows: ['com.android.chrome'],
+    windows: [
+      {
+        id: 'demo-browser',
+        packageName: 'com.android.chrome',
+        title: 'Navegador Web',
+        x: 120,
+        y: 28,
+        width: 440,
+        height: 310,
+        isMinimized: false,
+        isMaximized: false,
+        zIndex: 11,
+      },
+      {
+        id: 'demo-notes',
+        packageName: 'com.google.android.apps.docs',
+        title: 'Notas y Docs',
+        x: 420,
+        y: 80,
+        width: 390,
+        height: 290,
+        isMinimized: false,
+        isMaximized: false,
+        zIndex: 12,
+      },
+    ],
+    focusedWindowId: 'demo-notes',
+    isDrawerOpen: false,
     notesText:
-      'Notas rápidas en la pantalla virtual secundaria.\nPodés escribir desde tu teclado físico o abrir el Teclado Virtual desde la barra inferior.',
+      'Notas rápidas en la pantalla virtual secundaria.\nPodés mover, redimensionar, minimizar, maximizar o cerrar cualquier ventana.',
     browserUrl: 'https://secondex.local/virtual-display',
     terminalLines: [
       'SeconDex Virtual Display Shell',
-      'Display #2 asignado · 1920x1080 @ 240 DPI',
+      'Display #2 asignado · 1920x1080 @ 160 DPI (Freeform)',
     ],
     calculatorExpr: '',
     calculatorResult: '0',
@@ -296,12 +325,12 @@ export default function App() {
   }, [openWindow, showToast]);
 
   const handlePointerAction = useCallback(
-    (action: AndroidMotionEventAction, normX: number, normY: number, button: number) => {
-      if (action === AndroidMotionEventAction.Down) {
+    (action: PointerAction, normX: number, normY: number) => {
+      if (action === 'down') {
         spawnRipple(normX, normY, 'tap');
       }
       if (mode === 'usb' && phase === 'streaming') {
-        void usbSessionRef.current?.injectPointer(action, normX, normY, button);
+        void usbSessionRef.current?.injectPointer(action, normX, normY);
       }
     },
     [mode, phase, spawnRipple]
@@ -322,39 +351,58 @@ export default function App() {
     (fromX: number, fromY: number, toX: number, toY: number) => {
       spawnRipple(fromX, fromY, 'tap');
       if (mode === 'usb' && phase === 'streaming') {
-        const session = usbSessionRef.current;
-        if (!session) return;
-        const steps = 8;
-        void (async () => {
-          await session.injectPointer(
-            AndroidMotionEventAction.Down,
-            fromX,
-            fromY,
-            AndroidMotionEventButton.Primary
-          );
-          for (let i = 1; i <= steps; i++) {
-            const t = i / steps;
-            await session.injectPointer(
-              AndroidMotionEventAction.Move,
-              fromX + (toX - fromX) * t,
-              fromY + (toY - fromY) * t,
-              AndroidMotionEventButton.Primary
-            );
-            await new Promise((r) => setTimeout(r, 14));
-          }
-          await session.injectPointer(
-            AndroidMotionEventAction.Up,
-            toX,
-            toY,
-            AndroidMotionEventButton.Primary
-          );
-        })();
+        void usbSessionRef.current?.injectGestureSwipe(fromX, fromY, toX, toY);
       } else if (mode === 'demo') {
         showToast('Gesto táctil enviado al display virtual');
       }
     },
     [mode, phase, showToast, spawnRipple]
   );
+
+  const openDemoApp = useCallback((packageName: string) => {
+    const labels: Record<string, string> = {
+      'com.android.chrome': 'Navegador Web',
+      'com.google.android.apps.docs': 'Notas y Docs',
+      'com.termux': 'Terminal ADB',
+      'com.sec.android.app.myfiles': 'Archivos',
+      'com.google.android.calculator': 'Calculadora',
+      'com.android.settings': 'Ajustes del Display',
+    };
+    setDemoState((prev) => {
+      const existing = prev.windows.find((w) => w.packageName === packageName);
+      const maxZ = prev.windows.reduce((acc, w) => Math.max(acc, w.zIndex), 10);
+      if (existing) {
+        return {
+          ...prev,
+          focusedWindowId: existing.id,
+          windows: prev.windows.map((w) =>
+            w.id === existing.id ? { ...w, isMinimized: false, zIndex: maxZ + 1 } : w
+          ),
+        };
+      }
+      const offset = (prev.windows.length % 5) * 32;
+      const nextId = `demo-${Date.now()}`;
+      return {
+        ...prev,
+        focusedWindowId: nextId,
+        windows: [
+          ...prev.windows,
+          {
+            id: nextId,
+            packageName,
+            title: labels[packageName] || packageName.split('.').pop() || 'App',
+            x: 130 + offset,
+            y: 34 + offset,
+            width: 420,
+            height: 300,
+            isMinimized: false,
+            isMaximized: false,
+            zIndex: maxZ + 1,
+          },
+        ],
+      };
+    });
+  }, []);
 
   const handleTypeText = useCallback(
     (text: string) => {
@@ -364,10 +412,12 @@ export default function App() {
       }
       if (mode === 'demo') {
         setDemoState((prev) => {
-          if (prev.activeAppPackage === 'com.google.android.apps.docs') {
+          const focused = prev.windows.find((w) => w.id === prev.focusedWindowId);
+          const pkg = focused?.packageName;
+          if (pkg === 'com.google.android.apps.docs') {
             return { ...prev, notesText: prev.notesText + text };
           }
-          if (prev.activeAppPackage === 'com.android.chrome') {
+          if (pkg === 'com.android.chrome') {
             return { ...prev, browserUrl: prev.browserUrl + text };
           }
           return prev;
@@ -378,32 +428,43 @@ export default function App() {
   );
 
   const handleSendKeyCode = useCallback(
-    (keyCode: AndroidKeyCode) => {
+    (keyCode: AndroidKeyCodeValue) => {
       if (mode === 'usb' && phase === 'streaming') {
         void usbSessionRef.current?.injectKeyCode(keyCode);
         return;
       }
       if (mode === 'demo') {
-        if (keyCode === AndroidKeyCode.Backspace) {
+        if (keyCode === AndroidKey.Backspace) {
           setDemoState((prev) => {
-            if (prev.activeAppPackage === 'com.google.android.apps.docs') {
+            const focused = prev.windows.find((w) => w.id === prev.focusedWindowId);
+            const pkg = focused?.packageName;
+            if (pkg === 'com.google.android.apps.docs') {
               return { ...prev, notesText: prev.notesText.slice(0, -1) };
             }
-            if (prev.activeAppPackage === 'com.android.chrome') {
+            if (pkg === 'com.android.chrome') {
               return { ...prev, browserUrl: prev.browserUrl.slice(0, -1) };
             }
             return prev;
           });
-        } else if (keyCode === AndroidKeyCode.Enter) {
-          setDemoState((prev) =>
-            prev.activeAppPackage === 'com.google.android.apps.docs'
+        } else if (keyCode === AndroidKey.Enter) {
+          setDemoState((prev) => {
+            const focused = prev.windows.find((w) => w.id === prev.focusedWindowId);
+            return focused?.packageName === 'com.google.android.apps.docs'
               ? { ...prev, notesText: prev.notesText + '\n' }
-              : prev
-          );
-        } else if (keyCode === AndroidKeyCode.AndroidBack) {
-          setDemoState((prev) => ({ ...prev, activeAppPackage: 'com.android.chrome' }));
-        } else if (keyCode === AndroidKeyCode.AndroidHome) {
-          setIsLauncherOpen(true);
+              : prev;
+          });
+        } else if (keyCode === AndroidKey.Back) {
+          setDemoState((prev) => ({
+            ...prev,
+            windows: prev.windows.map((w) =>
+              w.id === prev.focusedWindowId ? { ...w, isMinimized: true } : w
+            ),
+          }));
+        } else if (keyCode === AndroidKey.Home) {
+          setDemoState((prev) => ({
+            ...prev,
+            isDrawerOpen: !prev.isDrawerOpen,
+          }));
         }
       }
     },
@@ -430,17 +491,17 @@ export default function App() {
     (packageName: string) => {
       openWindow('virtual-monitor');
       if (mode === 'usb' && phase === 'streaming') {
-        void usbSessionRef.current?.startApp(packageName);
+        void usbSessionRef.current?.startApp(packageName, profile.forceFreeform);
         showToast(`Abriendo ${packageName} en pantalla virtual`);
       } else {
         if (mode !== 'demo') {
           setMode('demo');
         }
-        setDemoState((prev) => ({ ...prev, activeAppPackage: packageName }));
-        showToast(`App abierta en pantalla virtual simulada`);
+        openDemoApp(packageName);
+        showToast(`Ventana abierta en pantalla virtual simulada`);
       }
     },
-    [mode, openWindow, phase, showToast]
+    [mode, openDemoApp, openWindow, phase, profile.forceFreeform, showToast]
   );
 
   const handleTakeSnapshot = useCallback(async () => {
@@ -490,7 +551,7 @@ export default function App() {
         ctx.fillStyle = '#94A3B8';
         ctx.font = '18px JetBrains Mono, monospace';
         ctx.fillText(
-          `Display #2 · ${profile.width}x${profile.height} @ ${profile.dpi} DPI · ${demoState.activeAppPackage}`,
+          `Display #2 · ${profile.width}x${profile.height} @ ${profile.dpi} DPI · ${demoState.windows.length} ventanas`,
           48,
           128
         );
@@ -507,7 +568,7 @@ export default function App() {
         showToast('Captura del simulador guardada');
       }
     }
-  }, [demoState.activeAppPackage, deviceInfo?.model, metrics?.height, metrics?.width, mode, openWindow, phase, profile.dpi, profile.height, profile.width, showToast]);
+  }, [demoState.windows.length, deviceInfo?.model, metrics?.height, metrics?.width, mode, openWindow, phase, profile.dpi, profile.height, profile.width, showToast]);
 
   const handleToggleFullscreen = useCallback(() => {
     const el = monitorContainerRef.current;
@@ -658,10 +719,10 @@ export default function App() {
           onPointerAction={handlePointerAction}
           onWheelScroll={handleWheelScroll}
           onKeyInput={handleMonitorKeyInput}
-          onBackShortcut={() => handleSendKeyCode(AndroidKeyCode.AndroidBack)}
+          onBackShortcut={() => handleSendKeyCode(AndroidKey.Back)}
           demoState={demoState}
           onDemoUpdate={setDemoState}
-          onOpenLauncher={() => setIsLauncherOpen(true)}
+          onOpenDemoApp={openDemoApp}
         />
       </FloatingWindow>
 
@@ -719,9 +780,9 @@ export default function App() {
           onScroll={handleWheelScroll}
           onGestureSwipe={handleGestureSwipe}
           onNavAction={(nav) => {
-            if (nav === 'back') handleSendKeyCode(AndroidKeyCode.AndroidBack);
-            if (nav === 'home') handleSendKeyCode(AndroidKeyCode.AndroidHome);
-            if (nav === 'recents') handleSendKeyCode(AndroidKeyCode.AndroidAppSwitch);
+            if (nav === 'back') handleSendKeyCode(AndroidKey.Back);
+            if (nav === 'home') handleSendKeyCode(AndroidKey.Home);
+            if (nav === 'recents') handleSendKeyCode(AndroidKey.AppSwitch);
           }}
         />
       </FloatingWindow>
@@ -796,9 +857,9 @@ export default function App() {
         onToggleLauncher={() => setIsLauncherOpen((o) => !o)}
         onTaskbarWindowClick={handleTaskbarWindowClick}
         onToggleWindow={toggleWindow}
-        onAndroidBack={() => handleSendKeyCode(AndroidKeyCode.AndroidBack)}
-        onAndroidHome={() => handleSendKeyCode(AndroidKeyCode.AndroidHome)}
-        onAndroidRecents={() => handleSendKeyCode(AndroidKeyCode.AndroidAppSwitch)}
+        onAndroidBack={() => handleSendKeyCode(AndroidKey.Back)}
+        onAndroidHome={() => handleSendKeyCode(AndroidKey.Home)}
+        onAndroidRecents={() => handleSendKeyCode(AndroidKey.AppSwitch)}
         onTakeSnapshot={() => void handleTakeSnapshot()}
         mode={mode}
         phase={phase}

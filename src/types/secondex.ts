@@ -4,10 +4,35 @@ export type ConnectionPhase =
   | 'disconnected'
   | 'requesting_usb'
   | 'authenticating_adb'
-  | 'pushing_server'
   | 'creating_virtual_display'
   | 'streaming'
   | 'error';
+
+export type PointerAction = 'down' | 'move' | 'up';
+
+export const AndroidKey = {
+  Home: 3,
+  Back: 4,
+  Tab: 61,
+  Space: 62,
+  Enter: 66,
+  Backspace: 67,
+  Escape: 111,
+  Delete: 112,
+  ArrowUp: 19,
+  ArrowDown: 20,
+  ArrowLeft: 21,
+  ArrowRight: 22,
+  VolumeUp: 24,
+  VolumeDown: 25,
+  PageUp: 92,
+  PageDown: 93,
+  HomeKey: 122,
+  EndKey: 123,
+  AppSwitch: 187,
+} as const;
+
+export type AndroidKeyCodeValue = (typeof AndroidKey)[keyof typeof AndroidKey];
 
 export type WindowId =
   | 'virtual-monitor'
@@ -41,6 +66,7 @@ export interface VirtualDisplayProfile {
   bitRateMbps: number;
   maxFps: number;
   vdSystemDecorations: boolean;
+  forceFreeform: boolean;
 }
 
 export interface AndroidAppEntry {
@@ -57,6 +83,9 @@ export interface ConnectedDeviceInfo {
   sdkVersion: string;
   serial: string;
   batteryLevel: number | null;
+  virtualDisplayId: number | null;
+  surfaceFlingerId: string | null;
+  freeformConfigured: boolean;
 }
 
 export interface StreamMetrics {
@@ -84,9 +113,23 @@ export interface TouchRipple {
   kind: 'tap' | 'right-click';
 }
 
+export interface DemoDesktopWindow {
+  id: string;
+  packageName: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  isMinimized: boolean;
+  isMaximized: boolean;
+  zIndex: number;
+}
+
 export interface DemoVirtualAppState {
-  activeAppPackage: string;
-  openWindows: string[];
+  windows: DemoDesktopWindow[];
+  focusedWindowId: string | null;
+  isDrawerOpen: boolean;
   notesText: string;
   browserUrl: string;
   terminalLines: string[];

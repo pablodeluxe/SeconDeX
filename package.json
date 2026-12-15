@@ -8,7 +8,6 @@
     "build": "vite build",
     "start": "node server.ts",
     "preview": "vite preview",
-    "postinstall": "fetch-scrcpy-server 3.3.3",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

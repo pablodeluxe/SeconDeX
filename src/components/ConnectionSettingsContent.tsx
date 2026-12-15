@@ -40,6 +40,7 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
       bitRateMbps,
       maxFps: 60,
       vdSystemDecorations: profile.vdSystemDecorations,
+      forceFreeform: profile.forceFreeform,
     });
   };
 
@@ -51,13 +52,26 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
           <div className="mt-1.5 grid grid-cols-2 gap-y-1 text-slate-300">
             <span>Modelo: {deviceInfo.model}</span>
             <span className="font-mono text-right">Android {deviceInfo.androidVersion}</span>
-            <span>Serial: {deviceInfo.serial}</span>
+            <span>
+              Display Virtual:{' '}
+              {deviceInfo.virtualDisplayId !== null ? `#${deviceInfo.virtualDisplayId}` : 'Activo'}
+            </span>
             <span className="font-mono text-right">
-              {deviceInfo.batteryLevel !== null ? `Batería ${deviceInfo.batteryLevel}%` : 'USB conectado'}
+              {deviceInfo.freeformConfigured ? 'Ventanas Freeform OK' : 'Modo estándar'}
             </span>
           </div>
         </div>
       )}
+
+      <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3 text-xs leading-relaxed text-slate-300">
+        Si al conectar tu teléfono Android por USB las aplicaciones abren en pantalla completa en vez de ventanas móviles, activá en{' '}
+        <span className="font-medium text-white">Opciones de desarrollador</span> del teléfono:{' '}
+        <span className="text-slate-200">
+          Habilitar ventanas libres en pantalla secundaria
+        </span>{' '}
+        y{' '}
+        <span className="text-slate-200">Forzar cambio de tamaño de actividades</span>.
+      </div>
 
       <div className="space-y-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
@@ -132,7 +146,7 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
         </label>
       </div>
 
-      <div className="flex items-center justify-between gap-3">
+      <div className="space-y-2">
         <label className="flex items-center gap-2 text-xs text-slate-300">
           <input
             type="checkbox"
@@ -144,13 +158,26 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
           />
           <span>Mostrar decoraciones de ventana Android</span>
         </label>
-        <button
-          type="button"
-          onClick={applyCustomProfile}
-          className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap"
-        >
-          Aplicar medidas
-        </button>
+        <div className="flex items-center justify-between gap-3">
+          <label className="flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={profile.forceFreeform}
+              onChange={(e) =>
+                onUpdateProfile({ ...profile, forceFreeform: e.target.checked })
+              }
+              className="h-4 w-4 rounded border-white/20 bg-white/10 accent-blue-500"
+            />
+            <span>Forzar ventanas libres (Freeform / DeX)</span>
+          </label>
+          <button
+            type="button"
+            onClick={applyCustomProfile}
+            className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap"
+          >
+            Aplicar medidas
+          </button>
+        </div>
       </div>
 
       <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-white/10 pt-4">

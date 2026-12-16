@@ -15,6 +15,7 @@ import {
 } from '../types/secondex';
 
 export const COMPANION_PACKAGE_ID = 'com.secondex.companion';
+export const REQUIRED_COMPANION_VERSION_CODE = 2;
 export const COMPANION_SERVICE_COMPONENT = `${COMPANION_PACKAGE_ID}/.VirtualDisplayService`;
 export const COMPANION_ACTIVITY_COMPONENT = `${COMPANION_PACKAGE_ID}/.MainActivity`;
 export const COMPANION_LOCAL_SOCKET = 'localabstract:secondex_companion';
@@ -219,7 +220,7 @@ export class UsbVirtualDisplaySession {
 
   private async inspectCompanionPackage(
     adb: Adb
-  ): Promise<{ installed: boolean; version: string | null }> {
+  ): Promise<{ installed: boolean; version: string | null; versionCode: number | null }> {
     const pmPath = await adb.subprocess.noneProtocol
       .spawnWaitText(`pm path ${COMPANION_PACKAGE_ID}`)
       .catch(() => '');
@@ -238,16 +239,18 @@ export class UsbVirtualDisplaySession {
     }
 
     if (!installed) {
-      return { installed: false, version: null };
+      return { installed: false, version: null, versionCode: null };
     }
 
-    const versionOut = await adb.subprocess.noneProtocol
-      .spawnWaitText(`dumpsys package ${COMPANION_PACKAGE_ID} | grep versionName`)
+    const pkgDump = await adb.subprocess.noneProtocol
+      .spawnWaitText(`dumpsys package ${COMPANION_PACKAGE_ID} | grep -E "versionCode|versionName"`)
       .catch(() => '');
-    const versionMatch = versionOut.match(/versionName=([^\s]+)/);
+    const versionMatch = pkgDump.match(/versionName=([^\s]+)/);
+    const codeMatch = pkgDump.match(/versionCode=(\d+)/);
     return {
       installed: true,
       version: versionMatch ? versionMatch[1] : null,
+      versionCode: codeMatch ? Number(codeMatch[1]) : null,
     };
   }
 
@@ -264,6 +267,10 @@ export class UsbVirtualDisplaySession {
       ]);
 
     const levelMatch = batteryOut.match(/level:\s*(\d+)/);
+    const updateRequired =
+      companion.installed &&
+      (companion.versionCode === null || companion.versionCode < REQUIRED_COMPANION_VERSION_CODE);
+
     const info: ConnectedDeviceInfo = {
       model: model.trim() || 'Dispositivo Android',
       manufacturer: manufacturer.trim(),
@@ -276,6 +283,9 @@ export class UsbVirtualDisplaySession {
       freeformConfigured: this.deviceInfo?.freeformConfigured ?? false,
       companionInstalled: companion.installed,
       companionVersion: companion.version,
+      companionVersionCode: companion.versionCode,
+      companionUpdateRequired: updateRequired,
+      companionPublicDisplay: this.deviceInfo?.companionPublicDisplay ?? null,
       displayMode: this.deviceInfo?.displayMode ?? null,
     };
     this.deviceInfo = info;
@@ -394,8 +404,16 @@ export class UsbVirtualDisplaySession {
     const info = await this.refreshDeviceMetadataAndApps(adb);
     callbacks.onDeviceInfo(info);
 
-    if (info.companionInstalled) {
+    if (info.companionInstalled && !info.companionUpdateRequired) {
       await this.startCompanionAndStream();
+      return;
+    }
+
+    if (info.companionUpdateRequired) {
+      callbacks.onPhaseChange(
+        'companion_missing',
+        `Se detectó SeconDex Companion v${info.companionVersion || '1.3.0'} (versión anterior). Actualizá a la v1.4.0 para habilitar proyección pública y escritorio visible.`
+      );
       return;
     }
 
@@ -415,7 +433,6 @@ export class UsbVirtualDisplaySession {
     const callbacks = this.activeCallbacks;
     const initialApp = this.activeInitialApp;
 
-    // Stop any previous streaming loop before starting Companion
     this.stopCurrentLoop();
 
     if (this.createdOverlayDisplay) {
@@ -427,7 +444,7 @@ export class UsbVirtualDisplaySession {
 
     callbacks.onPhaseChange(
       'starting_companion',
-      `SeconDex Companion detectado. Iniciando servicio de pantalla virtual oculta (${profile.width}×${profile.height} @ ${profile.dpi} DPI)...`
+      `Iniciando SeconDex Companion (${profile.width}×${profile.height} @ ${profile.dpi} DPI). Si el teléfono pide permiso de proyección, tocá "Iniciar ahora"...`
     );
 
     const [beforeLogical, beforeSf] = await Promise.all([
@@ -440,7 +457,6 @@ export class UsbVirtualDisplaySession {
       freeformConfigured = await this.configureAndroidFreeformMode(adb);
     }
 
-    // Best-effort permissions so Companion can create a public VirtualDisplay without MediaProjection popup
     await Promise.all([
       adb.subprocess.noneProtocol
         .spawnWaitText(`appops set ${COMPANION_PACKAGE_ID} PROJECT_MEDIA allow`)
@@ -450,43 +466,45 @@ export class UsbVirtualDisplaySession {
         .catch(() => ''),
     ]);
 
-    const extras = `--ei width ${profile.width} --ei height ${profile.height} --ei dpi ${profile.dpi}`;
-    const startResult = await adb.subprocess.noneProtocol
-      .spawnWaitText(
-        `am start-foreground-service -n ${COMPANION_SERVICE_COMPONENT} ${extras} || am startservice -n ${COMPANION_SERVICE_COMPONENT} ${extras}`
-      )
+    const extras = `--ei width ${profile.width} --ei height ${profile.height} --ei dpi ${profile.dpi} --ez auto_project true`;
+    await adb.subprocess.noneProtocol
+      .spawnWaitText(`am start -n ${COMPANION_ACTIVITY_COMPONENT} ${extras}`)
       .catch(() => '');
-
-    if (startResult.toLowerCase().includes('error') || startResult.toLowerCase().includes('exception')) {
-      await adb.subprocess.noneProtocol
-        .spawnWaitText(`am start -n ${COMPANION_ACTIVITY_COMPONENT} ${extras}`)
-        .catch(() => '');
-    }
 
     this.startedCompanionService = true;
 
-    // Retry connecting to Companion localabstract socket while service initializes
+    // Wait for Companion socket and display_info.txt (allowing user a few seconds if MediaProjection prompt appears)
     let socket: AdbSocket | null = null;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
+    let displayFileOut = '';
+    for (let attempt = 0; attempt < 16; attempt += 1) {
       if (this.isClosed) return;
-      try {
-        socket = await adb.createSocket(COMPANION_LOCAL_SOCKET);
-        break;
-      } catch {
-        await new Promise((r) => setTimeout(r, 400));
+      if (!socket) {
+        try {
+          socket = await adb.createSocket(COMPANION_LOCAL_SOCKET);
+        } catch {
+          socket = null;
+        }
       }
+      if (socket) {
+        displayFileOut = await adb.subprocess.noneProtocol
+          .spawnWaitText(`run-as ${COMPANION_PACKAGE_ID} cat files/display_info.txt`)
+          .catch(() => '');
+        if (displayFileOut.includes('displayId=')) {
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 450));
     }
 
-    const [afterLogical, afterSf, displayFileOut] = await Promise.all([
+    const [afterLogical, afterSf] = await Promise.all([
       this.snapshotLogicalDisplayIds(adb),
       this.snapshotSurfaceFlingerIds(adb),
-      adb.subprocess.noneProtocol
-        .spawnWaitText(`run-as ${COMPANION_PACKAGE_ID} cat files/display_info.txt`)
-        .catch(() => ''),
     ]);
 
-    const fileDisplayMatch = displayFileOut.match(/displayId=(\d+)/);
+    const fileDisplayMatch = displayFileOut.match(/displayId=(-?\d+)/);
+    const fileIsPublicMatch = displayFileOut.match(/isPublic=(true|false)/);
     const fileDisplayId = fileDisplayMatch ? Number(fileDisplayMatch[1]) : null;
+    const isPublicDisplay = fileIsPublicMatch ? fileIsPublicMatch[1] === 'true' : null;
     const newLogicalIds = Array.from(afterLogical).filter((id) => id > 0 && !beforeLogical.has(id));
     const fallbackLogicalIds = Array.from(afterLogical).filter((id) => id > 0);
 
@@ -509,7 +527,7 @@ export class UsbVirtualDisplaySession {
 
     if (!socket && this.logicalDisplayId === null) {
       throw new Error(
-        'SeconDex Companion está instalado pero no pudo iniciar el VirtualDisplay oculto en esta ROM. Podés intentar nuevamente o usar el modo Overlay ADB.'
+        'SeconDex Companion está instalado pero no pudo iniciar el VirtualDisplay oculto. Verificá los permisos en el teléfono o usá el modo Overlay ADB.'
       );
     }
 
@@ -527,6 +545,8 @@ export class UsbVirtualDisplaySession {
         ...this.deviceInfo,
         freeformConfigured,
         companionInstalled: true,
+        companionUpdateRequired: false,
+        companionPublicDisplay: isPublicDisplay,
         virtualDisplayId: this.logicalDisplayId,
         surfaceFlingerId: this.surfaceFlingerId,
         displayMode: 'companion-hidden',
@@ -539,12 +559,12 @@ export class UsbVirtualDisplaySession {
       `SeconDex Companion activo · Display oculto ${
         this.logicalDisplayId !== null ? `#${this.logicalDisplayId}` : ''
       }`,
-      `${profile.width}×${profile.height} @ ${profile.dpi} DPI · Sin miniatura en el teléfono`
+      `${profile.width}×${profile.height} @ ${profile.dpi} DPI · Esperando primer cuadro...`
     );
 
     callbacks.onPhaseChange('streaming');
 
-    if (initialApp) {
+    if (initialApp && isPublicDisplay !== false) {
       await this.startApp(initialApp, profile.forceFreeform);
     }
 
@@ -558,6 +578,11 @@ export class UsbVirtualDisplaySession {
       this.isLoopActive = true;
       void this.runAdbFrameLoop(callbacks, gen);
     }
+  }
+
+  async reauthorizeCompanionProjection(): Promise<void> {
+    if (!this.adb) return;
+    await this.startCompanionAndStream();
   }
 
   async continueWithOverlayDisplay(): Promise<void> {
@@ -919,6 +944,30 @@ export class UsbVirtualDisplaySession {
           }
 
           if (format === SDXF_FORMAT_ANNOUNCE) {
+            if (payload.byteLength > 0) {
+              try {
+                const announce = JSON.parse(new TextDecoder().decode(payload)) as {
+                  displayId?: number;
+                  isPublic?: boolean;
+                };
+                if (this.deviceInfo) {
+                  this.deviceInfo = {
+                    ...this.deviceInfo,
+                    virtualDisplayId:
+                      announce.displayId && announce.displayId > 0
+                        ? announce.displayId
+                        : this.deviceInfo.virtualDisplayId,
+                    companionPublicDisplay:
+                      typeof announce.isPublic === 'boolean'
+                        ? announce.isPublic
+                        : this.deviceInfo.companionPublicDisplay,
+                  };
+                  callbacks.onDeviceInfo(this.deviceInfo);
+                }
+              } catch {
+                // ignore malformed announce payload
+              }
+            }
             continue;
           }
 

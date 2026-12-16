@@ -401,6 +401,18 @@ export default function App() {
     }
   }, []);
 
+  const handleReauthorizeProjection = useCallback(async () => {
+    if (!usbSessionRef.current) return;
+    setErrorMessage(null);
+    try {
+      await usbSessionRef.current.reauthorizeCompanionProjection();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      showToast('No se pudo reautorizar la proyección pública');
+    }
+  }, [showToast]);
+
   const handleStartDemo = useCallback(() => {
     void usbSessionRef.current?.disconnect();
     usbSessionRef.current = null;
@@ -805,6 +817,7 @@ export default function App() {
           onInstallCompanionFile={(file) => void handleInstallCompanionFile(file)}
           onRecheckCompanion={() => void handleRecheckCompanion()}
           onContinueWithoutCompanion={() => void handleContinueWithoutCompanion()}
+          onReauthorizeProjection={() => void handleReauthorizeProjection()}
           onStartDemo={handleStartDemo}
           onDisconnect={() => void handleDisconnect()}
           onOpenSettings={() => openWindow('connection')}

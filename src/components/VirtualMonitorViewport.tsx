@@ -55,6 +55,7 @@ interface VirtualMonitorViewportProps {
   onInstallCompanionFile: (file: File) => void;
   onRecheckCompanion: () => void;
   onContinueWithoutCompanion: () => void;
+  onReauthorizeProjection: () => void;
   onStartDemo: () => void;
   onDisconnect: () => void;
   onOpenSettings: () => void;
@@ -102,6 +103,7 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
   onInstallCompanionFile,
   onRecheckCompanion,
   onContinueWithoutCompanion,
+  onReauthorizeProjection,
   onStartDemo,
   onDisconnect,
   onOpenSettings,
@@ -237,11 +239,31 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {isStreamingUsb && deviceInfo?.displayMode === 'companion-hidden' && (
+          {isStreamingUsb && deviceInfo?.displayMode === 'companion-hidden' && deviceInfo.companionPublicDisplay !== false && (
             <span className="hidden sm:inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 px-2 py-1 text-[11px] font-medium text-emerald-300 whitespace-nowrap">
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Sin overlay</span>
             </span>
+          )}
+          {isStreamingUsb && deviceInfo?.displayMode === 'companion-hidden' && deviceInfo.companionPublicDisplay === false && (
+            <>
+              <button
+                type="button"
+                onClick={onReauthorizeProjection}
+                className="flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-1 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/30 whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" />
+                <span>Autorizar pantalla pública</span>
+              </button>
+              <button
+                type="button"
+                onClick={onContinueWithoutCompanion}
+                className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
+              >
+                <Layers className="h-3.5 w-3.5 text-amber-300" />
+                <span>Overlay ADB</span>
+              </button>
+            </>
           )}
           {isStreamingUsb && !deviceInfo?.companionInstalled && (
             <button
@@ -455,10 +477,20 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
                   </span>
                 </div>
                 <h3 className="font-display text-xl font-semibold text-white">
-                  SeconDex Companion APK no está instalado
+                  {deviceInfo?.companionUpdateRequired
+                    ? `Actualización requerida para SeconDex Companion (v1.4.0)`
+                    : 'SeconDex Companion APK no está instalado'}
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-300">
-                  No se detectó <span className="font-mono text-slate-100">com.secondex.companion</span> en el teléfono. Instalar el servicio permite crear una pantalla virtual oculta sin que Android dibuje una ventana miniatura sobre la pantalla física del dispositivo.
+                  {deviceInfo?.companionUpdateRequired ? (
+                    <>
+                      Tenés instalada la versión <span className="font-mono text-slate-100">v{deviceInfo.companionVersion || '1.3.0'}</span>. Actualizá a <span className="font-mono text-slate-100">v1.4.0</span> para habilitar el escritorio de fondo en el VirtualDisplay y la autorización pública por MediaProjection sin pantalla negra.
+                    </>
+                  ) : (
+                    <>
+                      No se detectó <span className="font-mono text-slate-100">com.secondex.companion</span> en el teléfono. Instalar el servicio permite crear una pantalla virtual oculta sin que Android dibuje una ventana miniatura sobre la pantalla física del dispositivo.
+                    </>
+                  )}
                 </p>
               </div>
 
@@ -483,7 +515,11 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
                     className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-500 whitespace-nowrap"
                   >
                     <Download className="h-4 w-4" />
-                    <span>Instalar SeconDex Companion por USB</span>
+                    <span>
+                      {deviceInfo?.companionUpdateRequired
+                        ? 'Actualizar SeconDex Companion por USB (v1.4.0)'
+                        : 'Instalar SeconDex Companion por USB'}
+                    </span>
                   </button>
                 )}
 

@@ -54,6 +54,19 @@ async function startServer() {
     });
   });
 
+  app.get('/secondex-companion.apk', (_req, res) => {
+    const publicApk = path.resolve(__dirname, 'public', 'secondex-companion.apk');
+    const distApk = path.resolve(__dirname, 'dist', 'secondex-companion.apk');
+    const target = fs.existsSync(publicApk) ? publicApk : distApk;
+    if (!fs.existsSync(target)) {
+      res.status(404).json({ error: 'Companion APK not found' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="secondex-companion.apk"');
+    res.sendFile(target);
+  });
+
   app.get('/api/bridge-info', (req, res) => {
     const host = req.headers.host || `localhost:${PORT}`;
     const protocol = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';

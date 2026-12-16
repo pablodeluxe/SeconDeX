@@ -1,8 +1,10 @@
 package com.secondex.companion;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.Gravity;
@@ -12,11 +14,17 @@ import android.widget.TextView;
 
 public class MainActivity extends Activity {
 
+    private static final int REQUEST_MEDIA_PROJECTION = 2042;
+
     private TextView statusView;
+    private int requestedWidth = 1280;
+    private int requestedHeight = 720;
+    private int requestedDpi = 144;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        readExtras(getIntent());
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -39,10 +47,10 @@ public class MainActivity extends Activity {
         statusView.setPadding(0, 24, 0, 36);
         root.addView(statusView);
 
-        Button restartBtn = new Button(this);
-        restartBtn.setText("Iniciar / Reiniciar Display Oculto");
-        restartBtn.setOnClickListener(v -> startCompanionService());
-        root.addView(restartBtn);
+        Button startPublicBtn = new Button(this);
+        startPublicBtn.setText("Autorizar e Iniciar Display Virtual");
+        startPublicBtn.setOnClickListener(v -> requestProjectionAndStart());
+        root.addView(startPublicBtn);
 
         Button stopBtn = new Button(this);
         stopBtn.setText("Detener Servicio");
@@ -55,7 +63,67 @@ public class MainActivity extends Activity {
         root.addView(stopBtn);
 
         setContentView(root);
-        startCompanionService();
+
+        if (getIntent().getBooleanExtra("auto_project", true)) {
+            requestProjectionAndStart();
+        } else {
+            refreshStatus();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        readExtras(intent);
+        if (intent.getBooleanExtra("auto_project", true)) {
+            requestProjectionAndStart();
+        }
+    }
+
+    private void readExtras(Intent intent) {
+        if (intent == null) return;
+        requestedWidth = intent.getIntExtra("width", requestedWidth);
+        requestedHeight = intent.getIntExtra("height", requestedHeight);
+        requestedDpi = intent.getIntExtra("dpi", requestedDpi);
+    }
+
+    private void requestProjectionAndStart() {
+        MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm != null) {
+            statusView.setText("Solicitando permiso de pantalla virtual pública...");
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION);
+        } else {
+            launchService(Activity.RESULT_CANCELED, null);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_MEDIA_PROJECTION) {
+            launchService(resultCode, data);
+            if (resultCode == Activity.RESULT_OK) {
+                moveTaskToBack(true);
+            }
+        }
+    }
+
+    private void launchService(int resultCode, Intent projectionData) {
+        Intent serviceIntent = new Intent(this, VirtualDisplayService.class);
+        serviceIntent.putExtra("width", requestedWidth);
+        serviceIntent.putExtra("height", requestedHeight);
+        serviceIntent.putExtra("dpi", requestedDpi);
+        serviceIntent.putExtra("result_code", resultCode);
+        if (projectionData != null) {
+            serviceIntent.putExtra("projection_data", projectionData);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent);
+        } else {
+            startService(serviceIntent);
+        }
+        statusView.postDelayed(this::refreshStatus, 450);
     }
 
     @Override
@@ -64,25 +132,12 @@ public class MainActivity extends Activity {
         refreshStatus();
     }
 
-    private void startCompanionService() {
-        Intent serviceIntent = new Intent(this, VirtualDisplayService.class);
-        serviceIntent.putExtra("width", getIntent().getIntExtra("width", 1280));
-        serviceIntent.putExtra("height", getIntent().getIntExtra("height", 720));
-        serviceIntent.putExtra("dpi", getIntent().getIntExtra("dpi", 144));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(serviceIntent);
-        } else {
-            startService(serviceIntent);
-        }
-        statusView.postDelayed(this::refreshStatus, 300);
-    }
-
     private void refreshStatus() {
         if (VirtualDisplayService.isRunning() && VirtualDisplayService.getActiveDisplayId() >= 0) {
             statusView.setText(
-                    "Display virtual oculto activo\nID asignado: #" +
-                            VirtualDisplayService.getActiveDisplayId() +
-                            "\nSocket: localabstract:" + VirtualDisplayService.SOCKET_NAME
+                    "Display virtual activo (#" + VirtualDisplayService.getActiveDisplayId() + ")\n" +
+                    "Tipo: " + (VirtualDisplayService.isActiveDisplayPublic() ? "Público (apps permitidas)" : "Privado (solo respaldo)") + "\n" +
+                    "Socket: localabstract:" + VirtualDisplayService.SOCKET_NAME
             );
         } else {
             statusView.setText("Servicio listo para conexión USB desde SeconDex.");

@@ -92,6 +92,9 @@ export interface ConnectedDeviceInfo {
   freeformConfigured: boolean;
   companionInstalled: boolean;
   companionVersion: string | null;
+  companionVersionCode: number | null;
+  companionUpdateRequired: boolean;
+  companionPublicDisplay: boolean | null;
   displayMode: 'companion-hidden' | 'adb-overlay' | null;
 }
 

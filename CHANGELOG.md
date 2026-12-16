@@ -2,6 +2,21 @@
 
 Todas las modificaciones, características y versiones de SeconDex quedan registradas en este documento.
 
+## [1.4.0] — 2026-12-15
+### Corregido
+- **Pantalla negra en el VirtualDisplay de SeconDex Companion**:
+  - `MainActivity` ahora solicita el token de `MediaProjection` (`createScreenCaptureIntent`) y lo pasa a `VirtualDisplayService` para crear un display **público** (`VIRTUAL_DISPLAY_FLAG_PUBLIC | VIRTUAL_DISPLAY_FLAG_PRESENTATION | VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY`) en Android 10–15 sin requerir permisos de sistema, permitiendo abrir aplicaciones de terceros sobre el display virtual.
+  - Añadido `DesktopBackdropPresentation` acoplado directamente al `VirtualDisplay` para renderizar inmediatamente el fondo de escritorio e info del display en `ImageReader` desde el primer milisegundo (evitando buffers vacíos/negros).
+  - Habilitado `android:debuggable="true"` en `AndroidManifest.xml` para lectura fiable de `files/display_info.txt` por ADB y detección de `isPublic`.
+  - Actualizado `public/secondex-companion.apk` a `versionCode=2` (`1.4.0`), con detección automática en la web cuando el teléfono tiene instalada la versión anterior (`v1.3.0`) para ofrecer la actualización por USB en un clic.
+  - Controles rápidos en el monitor si el display quedara en modo privado (*Autorizar pantalla pública* / *Overlay ADB*).
+
+## [1.3.1] — 2026-12-15
+### Añadido
+- **Binario precompilado y firmado incluido en el servidor (`public/secondex-companion.apk`)**:
+  - Compilación oficial con Android SDK 34 (`aapt2`, `d8`, `zipalign`, `apksigner` con firma v2/v3) del servicio `com.secondex.companion` (`v1.3.0`, `minSdk 26`, `targetSdk 34`).
+  - Ruta dedicada `GET /secondex-companion.apk` en `server.ts` con tipo MIME `application/vnd.android.package-archive`, habilitando la instalación automática con un clic desde la web sin requerir compilación manual previa.
+
 ## [1.3.0] — 2026-12-15
 ### Añadido
 - **Proyecto Android Companion APK real (`android-companion/`)**:

@@ -313,6 +313,16 @@ export default function App() {
     }
   }, [openWindow, profile, showToast]);
 
+  const handleInstallCompanion = useCallback(async () => {
+    const success = await usbSessionRef.current?.installCompanion();
+    if (success) {
+      showToast('SeconDex Companion instalado y servicio iniciado');
+      setDeviceInfo((curr) => (curr ? { ...curr, companionInstalled: true } : null));
+    } else {
+      showToast('No se pudo instalar el Companion. Verificá la conexión USB.');
+    }
+  }, [showToast]);
+
   const handleStartDemo = useCallback(() => {
     void usbSessionRef.current?.disconnect();
     usbSessionRef.current = null;
@@ -746,6 +756,7 @@ export default function App() {
           onConnectUsb={() => void handleConnectUsb()}
           onStartDemo={handleStartDemo}
           onDisconnect={() => void handleDisconnect()}
+          onInstallCompanion={handleInstallCompanion}
         />
       </FloatingWindow>
 

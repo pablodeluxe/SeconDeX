@@ -86,6 +86,7 @@ export interface ConnectedDeviceInfo {
   virtualDisplayId: number | null;
   surfaceFlingerId: string | null;
   freeformConfigured: boolean;
+  companionInstalled: boolean;
 }
 
 export interface StreamMetrics {

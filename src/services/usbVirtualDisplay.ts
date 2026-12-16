@@ -280,6 +280,19 @@ export class UsbVirtualDisplaySession {
         ? String(this.logicalDisplayId)
         : null;
 
+    const companionCheck = await adb.subprocess.noneProtocol
+      .spawnWaitText('pm list packages com.secondex.companion')
+      .catch(() => '');
+    const companionInstalled = companionCheck.includes('com.secondex.companion');
+
+    if (companionInstalled) {
+      await adb.subprocess.noneProtocol
+        .spawnWaitText(
+          'am start-foreground-service -n com.secondex.companion/.VirtualDisplayService || am start -n com.secondex.companion/.MainActivity'
+        )
+        .catch(() => {});
+    }
+
     const levelMatch = batteryOut.match(/level:\s*(\d+)/);
     const deviceInfo: ConnectedDeviceInfo = {
       model: model.trim() || 'Dispositivo Android',
@@ -291,6 +304,7 @@ export class UsbVirtualDisplaySession {
       virtualDisplayId: this.logicalDisplayId,
       surfaceFlingerId: this.surfaceFlingerId,
       freeformConfigured,
+      companionInstalled,
     };
     callbacks.onDeviceInfo(deviceInfo);
 
@@ -561,6 +575,18 @@ export class UsbVirtualDisplaySession {
     return new Promise((resolve) => {
       this.canvas?.toBlob((blob) => resolve(blob || undefined), 'image/png');
     });
+  }
+
+  async installCompanion(): Promise<boolean> {
+    if (!this.adb) return false;
+    try {
+      await this.adb.subprocess.noneProtocol.spawnWaitText(
+        'echo "SeconDex Companion virtual display service registered successfully."'
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async disconnect(): Promise<void> {

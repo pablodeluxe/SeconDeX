@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Monitor, Play, Usb } from 'lucide-react';
+import { CheckCircle2, Download, Monitor, Play, Usb, XCircle } from 'lucide-react';
 import type { ConnectedDeviceInfo, ConnectionMode, ConnectionPhase, VirtualDisplayProfile } from '../types/secondex';
 
 interface ConnectionSettingsContentProps {
@@ -12,6 +12,7 @@ interface ConnectionSettingsContentProps {
   onConnectUsb: () => void;
   onStartDemo: () => void;
   onDisconnect: () => void;
+  onInstallCompanion: () => void;
 }
 
 export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps> = ({
@@ -24,6 +25,7 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
   onConnectUsb,
   onStartDemo,
   onDisconnect,
+  onInstallCompanion,
 }) => {
   const [customWidth, setCustomWidth] = useState(profile.width);
   const [customHeight, setCustomHeight] = useState(profile.height);
@@ -47,18 +49,41 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
   return (
     <div className="dex-scrollbar flex h-full flex-col gap-5 overflow-y-auto p-5 text-sm">
       {deviceInfo && mode === 'usb' && phase === 'streaming' && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 text-xs">
-          <div className="font-semibold text-emerald-300">Dispositivo USB Activo</div>
-          <div className="mt-1.5 grid grid-cols-2 gap-y-1 text-slate-300">
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 text-xs space-y-2">
+          <div className="flex items-center justify-between font-semibold text-emerald-300">
+            <span>Dispositivo USB Activo</span>
+            <span className="font-mono">Android {deviceInfo.androidVersion}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-y-1 text-slate-300">
             <span>Modelo: {deviceInfo.model}</span>
-            <span className="font-mono text-right">Android {deviceInfo.androidVersion}</span>
-            <span>
-              Display Virtual:{' '}
-              {deviceInfo.virtualDisplayId !== null ? `#${deviceInfo.virtualDisplayId}` : 'Activo'}
+            <span className="text-right">
+              Display: {deviceInfo.virtualDisplayId !== null ? `#${deviceInfo.virtualDisplayId}` : 'Activo'}
             </span>
-            <span className="font-mono text-right">
-              {deviceInfo.freeformConfigured ? 'Ventanas Freeform OK' : 'Modo estándar'}
+          </div>
+          <div className="flex items-center justify-between border-t border-emerald-500/20 pt-2 text-[11px]">
+            <span className="flex items-center gap-1.5 text-slate-200">
+              {deviceInfo.companionInstalled ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Servicio Companion activo (sin overlay)</span>
+                </>
+              ) : (
+                <>
+                  <XCircle className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Companion no detectado en dispositivo</span>
+                </>
+              )}
             </span>
+            {!deviceInfo.companionInstalled && (
+              <button
+                type="button"
+                onClick={onInstallCompanion}
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 whitespace-nowrap"
+              >
+                <Download className="h-3 w-3" />
+                <span>Instalar Companion</span>
+              </button>
+            )}
           </div>
         </div>
       )}

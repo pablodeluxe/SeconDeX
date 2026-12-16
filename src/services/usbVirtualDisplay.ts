@@ -1,4 +1,9 @@
-import { Adb, AdbDaemonTransport, type AdbSocket } from '@yume-chan/adb';
+import {
+  Adb,
+  AdbDaemonTransport,
+  type AdbNoneProtocolProcess,
+  type AdbSocket,
+} from '@yume-chan/adb';
 import AdbWebCredentialStore from '@yume-chan/adb-credential-web';
 import { AdbDaemonWebUsbDeviceManager } from '@yume-chan/adb-daemon-webusb';
 import { ReadableStream as AdbReadableStream, type MaybeConsumable } from '@yume-chan/stream-extra';
@@ -9,16 +14,21 @@ import {
   type CompanionApkAvailability,
   type ConnectedDeviceInfo,
   type ConnectionPhase,
+  type DisplayTaskBounds,
   type PointerAction,
+  type RemoteDisplayTask,
   type StreamMetrics,
   type VirtualDisplayProfile,
 } from '../types/secondex';
 
 export const COMPANION_PACKAGE_ID = 'com.secondex.companion';
-export const REQUIRED_COMPANION_VERSION_CODE = 2;
+export const REQUIRED_COMPANION_VERSION_CODE = 4;
+export const COMPANION_SHELL_SERVER_CLASS = `${COMPANION_PACKAGE_ID}.ShellDisplayServer`;
 export const COMPANION_SERVICE_COMPONENT = `${COMPANION_PACKAGE_ID}/.VirtualDisplayService`;
 export const COMPANION_ACTIVITY_COMPONENT = `${COMPANION_PACKAGE_ID}/.MainActivity`;
+export const COMPANION_DESKTOP_HOME_COMPONENT = `${COMPANION_PACKAGE_ID}/.DesktopHomeActivity`;
 export const COMPANION_LOCAL_SOCKET = 'localabstract:secondex_companion';
+export const COMPANION_CTRL_SOCKET = 'localabstract:secondex_companion_ctrl';
 export const COMPANION_HOSTED_APK_URL = '/secondex-companion.apk';
 
 const SDXF_MAGIC = 0x53445846; // 'SDXF'
@@ -31,6 +41,7 @@ export interface UsbSessionCallbacks {
   onPhaseChange: (phase: ConnectionPhase, detail?: string) => void;
   onDeviceInfo: (info: ConnectedDeviceInfo) => void;
   onAppsDiscovered: (apps: AndroidAppEntry[]) => void;
+  onTasksChanged?: (tasks: RemoteDisplayTask[]) => void;
   onMetrics: (metrics: StreamMetrics) => void;
   onClipboardFromDevice: (text: string) => void;
   onError: (message: string) => void;
@@ -169,11 +180,18 @@ export class UsbVirtualDisplaySession {
   private createdOverlayDisplay = false;
   private startedCompanionService = false;
   private companionSocket: AdbSocket | null = null;
+  private shellDisplayProcess: AdbNoneProtocolProcess | null = null;
 
   private activeProfile: VirtualDisplayProfile | null = null;
   private activeCallbacks: UsbSessionCallbacks | null = null;
   private activeInitialApp: string | undefined;
   private deviceInfo: ConnectedDeviceInfo | null = null;
+  private minimizedTaskIds = new Set<number>();
+  private taskBoundsMap = new Map<number, DisplayTaskBounds>();
+  private packageBoundsMap = new Map<string, DisplayTaskBounds>();
+  private lastKnownTasks: RemoteDisplayTask[] = [];
+  private isRefreshingTasks = false;
+  private metricsTickCount = 0;
 
   private async configureAndroidFreeformMode(adb: Adb): Promise<boolean> {
     try {
@@ -182,6 +200,7 @@ export class UsbVirtualDisplaySession {
         adb.subprocess.noneProtocol.spawnWaitText('settings put global force_resizable_activities 1'),
         adb.subprocess.noneProtocol.spawnWaitText('settings put global enable_non_resizable_multi_window 1'),
         adb.subprocess.noneProtocol.spawnWaitText('settings put global force_desktop_mode_on_external_displays 1'),
+        adb.subprocess.noneProtocol.spawnWaitText('settings put global hidden_api_policy 1').catch(() => ''),
       ]);
       const check = await adb.subprocess.noneProtocol
         .spawnWaitText('settings get global enable_freeform_support')
@@ -412,7 +431,7 @@ export class UsbVirtualDisplaySession {
     if (info.companionUpdateRequired) {
       callbacks.onPhaseChange(
         'companion_missing',
-        `Se detectó SeconDex Companion v${info.companionVersion || '1.3.0'} (versión anterior). Actualizá a la v1.4.0 para habilitar proyección pública y escritorio visible.`
+        `Se detectó SeconDex Companion v${info.companionVersion || '1.5.0'} (versión anterior). Actualizá a la v1.6.0 para habilitar apertura en modo ventana flotante, minimizar y redimensionar aplicaciones.`
       );
       return;
     }
@@ -421,6 +440,119 @@ export class UsbVirtualDisplaySession {
       'companion_missing',
       `No se detectó SeconDex Companion (${COMPANION_PACKAGE_ID}) en ${info.model}. Instalalo por USB para virtualizar la pantalla sin miniatura en el teléfono, o continuá con el modo Overlay ADB.`
     );
+  }
+
+  private async stopShellDisplayProcess(): Promise<void> {
+    if (this.shellDisplayProcess) {
+      const proc = this.shellDisplayProcess;
+      this.shellDisplayProcess = null;
+      try {
+        await Promise.resolve(proc.kill());
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private async tryStartShellDisplayServer(
+    adb: Adb,
+    profile: VirtualDisplayProfile
+  ): Promise<{
+    socket: AdbSocket | null;
+    displayId: number | null;
+    isPublic: boolean | null;
+  }> {
+    const pmPathRaw = await adb.subprocess.noneProtocol
+      .spawnWaitText(`pm path ${COMPANION_PACKAGE_ID}`)
+      .catch(() => '');
+    const apkLine = pmPathRaw
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line.startsWith('package:'));
+    const apkPath = apkLine ? apkLine.replace(/^package:/, '').trim() : '';
+    if (!apkPath) {
+      return { socket: null, displayId: null, isPublic: null };
+    }
+
+    const cmd = `CLASSPATH="${apkPath}" app_process /system/bin ${COMPANION_SHELL_SERVER_CLASS} ${profile.width} ${profile.height} ${profile.dpi}`;
+    let proc: AdbNoneProtocolProcess;
+    try {
+      proc = await adb.subprocess.noneProtocol.spawn(cmd);
+    } catch {
+      return { socket: null, displayId: null, isPublic: null };
+    }
+
+    this.shellDisplayProcess = proc;
+
+    let shellDisplayId: number | null = null;
+    let shellIsPublic: boolean | null = null;
+    let shellError = false;
+    let outputClosed = false;
+
+    void (async () => {
+      const reader = proc.output.getReader();
+      const decoder = new TextDecoder();
+      let logBuffer = '';
+      try {
+        while (!this.isClosed && this.shellDisplayProcess === proc) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            logBuffer += decoder.decode(value, { stream: true });
+            const lines = logBuffer.split(/\r?\n/);
+            logBuffer = lines.pop() || '';
+            for (const line of lines) {
+              const readyMatch = line.match(/READY:displayId=(\d+):isPublic=(true|false)/);
+              if (readyMatch) {
+                shellDisplayId = Number(readyMatch[1]);
+                shellIsPublic = readyMatch[2] === 'true';
+              }
+              if (line.includes('ERROR:')) {
+                shellError = true;
+              }
+            }
+          }
+        }
+      } catch {
+        // ignore read termination
+      } finally {
+        outputClosed = true;
+        reader.releaseLock();
+      }
+    })();
+
+    let socket: AdbSocket | null = null;
+    for (let attempt = 0; attempt < 14; attempt += 1) {
+      if (this.isClosed || shellError || outputClosed) break;
+
+      if (!socket && (shellDisplayId !== null || attempt >= 2)) {
+        try {
+          socket = await adb.createSocket(COMPANION_LOCAL_SOCKET);
+        } catch {
+          socket = null;
+        }
+      }
+
+      if (socket && shellDisplayId !== null) {
+        break;
+      }
+
+      await new Promise((r) => setTimeout(r, 260));
+    }
+
+    if (shellError || outputClosed || (socket === null && shellDisplayId === null)) {
+      await this.stopShellDisplayProcess();
+      await adb.subprocess.noneProtocol
+        .spawnWaitText(`pkill -f ${COMPANION_SHELL_SERVER_CLASS}`)
+        .catch(() => '');
+      return { socket: null, displayId: null, isPublic: null };
+    }
+
+    return {
+      socket,
+      displayId: shellDisplayId,
+      isPublic: shellIsPublic,
+    };
   }
 
   private async startCompanionAndStream(): Promise<void> {
@@ -442,9 +574,14 @@ export class UsbVirtualDisplaySession {
       this.createdOverlayDisplay = false;
     }
 
+    await Promise.all([
+      adb.subprocess.noneProtocol.spawnWaitText(`am force-stop ${COMPANION_PACKAGE_ID}`).catch(() => ''),
+      adb.subprocess.noneProtocol.spawnWaitText(`pkill -f ${COMPANION_SHELL_SERVER_CLASS}`).catch(() => ''),
+    ]);
+
     callbacks.onPhaseChange(
       'starting_companion',
-      `Iniciando SeconDex Companion (${profile.width}×${profile.height} @ ${profile.dpi} DPI). Si el teléfono pide permiso de proyección, tocá "Iniciar ahora"...`
+      `Iniciando pantalla pública oculta (${profile.width}×${profile.height} @ ${profile.dpi} DPI)...`
     );
 
     const [beforeLogical, beforeSf] = await Promise.all([
@@ -459,6 +596,9 @@ export class UsbVirtualDisplaySession {
 
     await Promise.all([
       adb.subprocess.noneProtocol
+        .spawnWaitText('appops set com.android.shell SYSTEM_ALERT_WINDOW allow')
+        .catch(() => ''),
+      adb.subprocess.noneProtocol
         .spawnWaitText(`appops set ${COMPANION_PACKAGE_ID} PROJECT_MEDIA allow`)
         .catch(() => ''),
       adb.subprocess.noneProtocol
@@ -466,34 +606,52 @@ export class UsbVirtualDisplaySession {
         .catch(() => ''),
     ]);
 
-    const extras = `--ei width ${profile.width} --ei height ${profile.height} --ei dpi ${profile.dpi} --ez auto_project true`;
-    await adb.subprocess.noneProtocol
-      .spawnWaitText(`am start -n ${COMPANION_ACTIVITY_COMPONENT} ${extras}`)
-      .catch(() => '');
+    // Tier 1: Zero-popup public hidden VirtualDisplay via ShellDisplayServer (UID 2000)
+    const shellResult = await this.tryStartShellDisplayServer(adb, profile);
+    let socket: AdbSocket | null = shellResult.socket;
+    let fileDisplayId: number | null = shellResult.displayId;
+    let isPublicDisplay: boolean | null = shellResult.isPublic;
+    let usedShellServer = socket !== null || (fileDisplayId !== null && fileDisplayId > 0);
 
-    this.startedCompanionService = true;
+    // Tier 2 fallback: Launch MainActivity + VirtualDisplayService if ShellDisplayServer was unavailable
+    if (!usedShellServer) {
+      callbacks.onPhaseChange(
+        'starting_companion',
+        `Iniciando servicio SeconDex Companion (${profile.width}×${profile.height} @ ${profile.dpi} DPI). Si el teléfono pide permiso de proyección, tocá "Iniciar ahora"...`
+      );
 
-    // Wait for Companion socket and display_info.txt (allowing user a few seconds if MediaProjection prompt appears)
-    let socket: AdbSocket | null = null;
-    let displayFileOut = '';
-    for (let attempt = 0; attempt < 16; attempt += 1) {
-      if (this.isClosed) return;
-      if (!socket) {
-        try {
-          socket = await adb.createSocket(COMPANION_LOCAL_SOCKET);
-        } catch {
-          socket = null;
+      const extras = `--ei width ${profile.width} --ei height ${profile.height} --ei dpi ${profile.dpi} --ez auto_project true`;
+      await adb.subprocess.noneProtocol
+        .spawnWaitText(`am start -n ${COMPANION_ACTIVITY_COMPONENT} ${extras}`)
+        .catch(() => '');
+
+      this.startedCompanionService = true;
+
+      let displayFileOut = '';
+      for (let attempt = 0; attempt < 16; attempt += 1) {
+        if (this.isClosed) return;
+        if (!socket) {
+          try {
+            socket = await adb.createSocket(COMPANION_LOCAL_SOCKET);
+          } catch {
+            socket = null;
+          }
         }
-      }
-      if (socket) {
-        displayFileOut = await adb.subprocess.noneProtocol
-          .spawnWaitText(`run-as ${COMPANION_PACKAGE_ID} cat files/display_info.txt`)
-          .catch(() => '');
-        if (displayFileOut.includes('displayId=')) {
-          break;
+        if (socket) {
+          displayFileOut = await adb.subprocess.noneProtocol
+            .spawnWaitText(`run-as ${COMPANION_PACKAGE_ID} cat files/display_info.txt`)
+            .catch(() => '');
+          if (displayFileOut.includes('displayId=')) {
+            break;
+          }
         }
+        await new Promise((r) => setTimeout(r, 450));
       }
-      await new Promise((r) => setTimeout(r, 450));
+
+      const fileDisplayMatch = displayFileOut.match(/displayId=(-?\d+)/);
+      const fileIsPublicMatch = displayFileOut.match(/isPublic=(true|false)/);
+      fileDisplayId = fileDisplayMatch ? Number(fileDisplayMatch[1]) : null;
+      isPublicDisplay = fileIsPublicMatch ? fileIsPublicMatch[1] === 'true' : null;
     }
 
     const [afterLogical, afterSf] = await Promise.all([
@@ -501,10 +659,6 @@ export class UsbVirtualDisplaySession {
       this.snapshotSurfaceFlingerIds(adb),
     ]);
 
-    const fileDisplayMatch = displayFileOut.match(/displayId=(-?\d+)/);
-    const fileIsPublicMatch = displayFileOut.match(/isPublic=(true|false)/);
-    const fileDisplayId = fileDisplayMatch ? Number(fileDisplayMatch[1]) : null;
-    const isPublicDisplay = fileIsPublicMatch ? fileIsPublicMatch[1] === 'true' : null;
     const newLogicalIds = Array.from(afterLogical).filter((id) => id > 0 && !beforeLogical.has(id));
     const fallbackLogicalIds = Array.from(afterLogical).filter((id) => id > 0);
 
@@ -531,6 +685,17 @@ export class UsbVirtualDisplaySession {
       );
     }
 
+    if (this.logicalDisplayId !== null && profile.forceFreeform) {
+      void Promise.all([
+        adb.subprocess.noneProtocol
+          .spawnWaitText(`cmd window set-ignore-orientation-request ${this.logicalDisplayId} true`)
+          .catch(() => ''),
+        adb.subprocess.noneProtocol
+          .spawnWaitText(`wm set-ignore-orientation-request -d ${this.logicalDisplayId} true`)
+          .catch(() => ''),
+      ]);
+    }
+
     this.canvas.width = profile.width;
     this.canvas.height = profile.height;
     this.currentWidth = profile.width;
@@ -538,7 +703,11 @@ export class UsbVirtualDisplaySession {
     this.framesRendered = 0;
     this.lastFramesRendered = 0;
     this.framesSkipped = 0;
-    this.streamCodecLabel = socket ? 'Companion Socket' : 'Companion ADB';
+    this.streamCodecLabel = usedShellServer
+      ? 'Companion Público'
+      : socket
+      ? 'Companion Socket'
+      : 'Companion ADB';
 
     if (this.deviceInfo) {
       this.deviceInfo = {
@@ -566,6 +735,8 @@ export class UsbVirtualDisplaySession {
 
     if (initialApp && isPublicDisplay !== false) {
       await this.startApp(initialApp, profile.forceFreeform);
+    } else {
+      void this.refreshDisplayTasks();
     }
 
     if (socket) {
@@ -696,9 +867,17 @@ export class UsbVirtualDisplaySession {
     const info = await this.refreshDeviceMetadataAndApps(this.adb);
     this.activeCallbacks.onDeviceInfo(info);
 
-    if (info.companionInstalled) {
+    if (info.companionInstalled && !info.companionUpdateRequired) {
       await this.startCompanionAndStream();
       return true;
+    }
+
+    if (info.companionUpdateRequired) {
+      this.activeCallbacks.onPhaseChange(
+        'companion_missing',
+        `Se detectó SeconDex Companion v${info.companionVersion || '1.5.0'}. Actualizá a la v1.6.0 por USB para habilitar control de ventanas flotantes.`
+      );
+      return false;
     }
 
     this.activeCallbacks.onPhaseChange(
@@ -827,6 +1006,7 @@ export class UsbVirtualDisplaySession {
     if (this.metricsTimer !== null) {
       window.clearInterval(this.metricsTimer);
     }
+    this.metricsTickCount = 0;
     this.metricsTimer = window.setInterval(() => {
       if (this.isClosed || !this.isLoopActive) return;
       const fps = Math.max(0, this.framesRendered - this.lastFramesRendered);
@@ -839,6 +1019,10 @@ export class UsbVirtualDisplaySession {
         framesSkipped: this.framesSkipped,
         codec: this.streamCodecLabel,
       });
+      this.metricsTickCount += 1;
+      if (this.metricsTickCount % 3 === 0) {
+        void this.refreshDisplayTasks();
+      }
     }, 1000);
   }
 
@@ -853,6 +1037,7 @@ export class UsbVirtualDisplaySession {
       void Promise.resolve(this.companionSocket.close()).catch(() => undefined);
       this.companionSocket = null;
     }
+    void this.stopShellDisplayProcess();
   }
 
   private drawStandbyDesktopCanvas(title: string, subtitle: string): void {
@@ -1205,31 +1390,464 @@ export class UsbVirtualDisplaySession {
       .catch(() => undefined);
   }
 
+  private async sendControlCommand(command: string): Promise<string | null> {
+    if (!this.adb) return null;
+    try {
+      const sock = await this.adb.createSocket(COMPANION_CTRL_SOCKET);
+      const writer = sock.writable.getWriter();
+      await writer.write(new TextEncoder().encode(`${command}\n`));
+      writer.releaseLock();
+
+      const reader = sock.readable.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          chunks.push(value);
+          total += value.byteLength;
+        }
+      }
+      reader.releaseLock();
+      await Promise.resolve(sock.close()).catch(() => undefined);
+
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      return new TextDecoder().decode(merged).trim();
+    } catch {
+      return null;
+    }
+  }
+
+  private computeDefaultFloatingBounds(windowIndex: number): DisplayTaskBounds {
+    const winW = Math.max(380, Math.min(960, Math.round(this.currentWidth * 0.62)));
+    const winH = Math.max(340, Math.min(820, Math.round(this.currentHeight * 0.78)));
+    const step = (windowIndex % 5) * 44;
+    const left = Math.min(
+      Math.max(32, 56 + step),
+      Math.max(32, this.currentWidth - winW - 24)
+    );
+    const top = Math.min(
+      Math.max(24, 34 + Math.round(step * 0.7)),
+      Math.max(24, this.currentHeight - winH - 24)
+    );
+    return { left, top, right: left + winW, bottom: top + winH };
+  }
+
+  private isFullscreenBounds(bounds: DisplayTaskBounds): boolean {
+    return (
+      bounds.left <= 6 &&
+      bounds.top <= 6 &&
+      bounds.right >= this.currentWidth - 6 &&
+      bounds.bottom >= this.currentHeight - 6
+    );
+  }
+
+  private clampBounds(bounds: DisplayTaskBounds): DisplayTaskBounds {
+    const minW = 280;
+    const minH = 220;
+    let left = Math.max(0, Math.min(this.currentWidth - minW, Math.round(bounds.left)));
+    let top = Math.max(0, Math.min(this.currentHeight - minH, Math.round(bounds.top)));
+    let right = Math.max(left + minW, Math.min(this.currentWidth, Math.round(bounds.right)));
+    let bottom = Math.max(top + minH, Math.min(this.currentHeight, Math.round(bounds.bottom)));
+    return { left, top, right, bottom };
+  }
+
+  private parseTasksFromAdbDumps(
+    stackOut: string,
+    activitiesOut: string,
+    targetDisplayId: number
+  ): RemoteDisplayTask[] {
+    const byTaskId = new Map<number, RemoteDisplayTask>();
+
+    // 1. Parse `am stack list`
+    let inTargetDisplay = false;
+    let currentStackBounds: DisplayTaskBounds = {
+      left: 0,
+      top: 0,
+      right: this.currentWidth,
+      bottom: this.currentHeight,
+    };
+
+    for (const rawLine of stackOut.split('\n')) {
+      const line = rawLine.trim();
+      const dispMatch = line.match(/displayId=(\d+)/);
+      if (dispMatch) {
+        inTargetDisplay = Number(dispMatch[1]) === targetDisplayId;
+        const bMatch = line.match(/bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/);
+        if (bMatch) {
+          currentStackBounds = {
+            left: Number(bMatch[1]),
+            top: Number(bMatch[2]),
+            right: Number(bMatch[3]),
+            bottom: Number(bMatch[4]),
+          };
+        }
+        continue;
+      }
+      if (!inTargetDisplay) continue;
+      const taskMatch = line.match(
+        /taskId=(\d+):\s+([^\s]+)(?:.*?bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\])?/
+      );
+      if (taskMatch) {
+        const taskId = Number(taskMatch[1]);
+        const comp = taskMatch[2];
+        const pkg = comp.includes('/') ? comp.split('/')[0] : comp;
+        if (!pkg || pkg === COMPANION_PACKAGE_ID) continue;
+        const bounds: DisplayTaskBounds =
+          taskMatch[3] !== undefined
+            ? {
+                left: Number(taskMatch[3]),
+                top: Number(taskMatch[4]),
+                right: Number(taskMatch[5]),
+                bottom: Number(taskMatch[6]),
+              }
+            : currentStackBounds;
+        const freeform = !this.isFullscreenBounds(bounds);
+        byTaskId.set(taskId, {
+          taskId,
+          packageName: pkg,
+          label: formatPackageToLabel(pkg),
+          component: comp,
+          bounds,
+          windowingMode: freeform ? 5 : 1,
+          visible: true,
+          isMinimized: this.minimizedTaskIds.has(taskId),
+        });
+      }
+    }
+
+    // 2. Supplement/parse `dumpsys activity activities` for Android 14/15
+    if (byTaskId.size === 0 && activitiesOut) {
+      const displayHeaderRegex = new RegExp(`Display #${targetDisplayId}\\b`);
+      const startIdx = activitiesOut.search(displayHeaderRegex);
+      if (startIdx >= 0) {
+        const rest = activitiesOut.slice(startIdx + 12);
+        const nextDispOffset = rest.search(/\n\s*Display #\d+/);
+        const section = nextDispOffset >= 0 ? rest.slice(0, nextDispOffset) : rest;
+
+        let activeTaskId: number | null = null;
+        for (const rawLine of section.split('\n')) {
+          const line = rawLine.trim();
+          const taskHeader = line.match(
+            /\*?\s*Task\{[^}]*#(\d+)[^}]*(?:A=\d+:([^\s}]+)|I=([^\s}]+))/
+          );
+          if (taskHeader) {
+            const tid = Number(taskHeader[1]);
+            const rawComp = taskHeader[2] || taskHeader[3] || '';
+            const pkg = rawComp.includes('/') ? rawComp.split('/')[0] : rawComp;
+            if (!pkg || pkg === COMPANION_PACKAGE_ID) {
+              activeTaskId = null;
+              continue;
+            }
+            const modeMatch = line.match(/mode=([a-zA-Z0-9_-]+)/);
+            const visMatch = line.match(/visible=(true|false)/);
+            const isFreeform = modeMatch ? modeMatch[1].toLowerCase().includes('freeform') : false;
+            activeTaskId = tid;
+            byTaskId.set(tid, {
+              taskId: tid,
+              packageName: pkg,
+              label: formatPackageToLabel(pkg),
+              component: rawComp,
+              bounds: { left: 0, top: 0, right: this.currentWidth, bottom: this.currentHeight },
+              windowingMode: isFreeform ? 5 : 1,
+              visible: visMatch ? visMatch[1] === 'true' : true,
+              isMinimized: this.minimizedTaskIds.has(tid),
+            });
+            continue;
+          }
+
+          if (activeTaskId !== null) {
+            const rectMatch = line.match(/mBounds=Rect\((-?\d+),\s*(-?\d+)\s*-\s*(-?\d+),\s*(-?\d+)\)/);
+            const bracketMatch = line.match(/bounds=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/);
+            const m = rectMatch || bracketMatch;
+            if (m) {
+              const existing = byTaskId.get(activeTaskId);
+              if (existing) {
+                existing.bounds = {
+                  left: Number(m[1]),
+                  top: Number(m[2]),
+                  right: Number(m[3]),
+                  bottom: Number(m[4]),
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return Array.from(byTaskId.values());
+  }
+
+  async refreshDisplayTasks(): Promise<RemoteDisplayTask[]> {
+    if (!this.adb || this.logicalDisplayId === null || this.isRefreshingTasks) {
+      return this.lastKnownTasks;
+    }
+    this.isRefreshingTasks = true;
+    try {
+      const displayId = this.logicalDisplayId;
+      let parsed: RemoteDisplayTask[] = [];
+
+      const ctrlJson = await this.sendControlCommand(`LIST_TASKS|${displayId}`);
+      if (ctrlJson) {
+        try {
+          const data = JSON.parse(ctrlJson) as {
+            ok?: boolean;
+            tasks?: Array<{
+              taskId: number;
+              packageName: string;
+              component: string;
+              left: number;
+              top: number;
+              right: number;
+              bottom: number;
+              windowingMode: number;
+              visible: boolean;
+            }>;
+          };
+          if (data.ok && Array.isArray(data.tasks)) {
+            parsed = data.tasks
+              .filter((t) => t.packageName && t.packageName !== COMPANION_PACKAGE_ID)
+              .map((t) => ({
+                taskId: t.taskId,
+                packageName: t.packageName,
+                label: formatPackageToLabel(t.packageName),
+                component: t.component,
+                bounds: { left: t.left, top: t.top, right: t.right, bottom: t.bottom },
+                windowingMode: t.windowingMode,
+                visible: t.visible,
+                isMinimized: this.minimizedTaskIds.has(t.taskId),
+              }));
+          }
+        } catch {
+          // fallback below
+        }
+      }
+
+      if (parsed.length === 0) {
+        const [stackOut, actOut] = await Promise.all([
+          this.adb.subprocess.noneProtocol.spawnWaitText('am stack list').catch(() => ''),
+          this.adb.subprocess.noneProtocol
+            .spawnWaitText(`dumpsys activity activities | grep -E "Display #|Task\\{|mBounds=|bounds="`)
+            .catch(() => ''),
+        ]);
+        parsed = this.parseTasksFromAdbDumps(stackOut, actOut, displayId);
+      }
+
+      // Drop minimized tracking for tasks that no longer exist
+      const aliveIds = new Set(parsed.map((t) => t.taskId));
+      for (const id of Array.from(this.minimizedTaskIds)) {
+        if (!aliveIds.has(id)) {
+          this.minimizedTaskIds.delete(id);
+        }
+      }
+
+      for (const t of parsed) {
+        if (!this.isFullscreenBounds(t.bounds)) {
+          this.taskBoundsMap.set(t.taskId, t.bounds);
+          this.packageBoundsMap.set(t.packageName, t.bounds);
+        }
+      }
+
+      this.lastKnownTasks = parsed;
+      this.activeCallbacks?.onTasksChanged?.(parsed);
+      return parsed;
+    } finally {
+      this.isRefreshingTasks = false;
+    }
+  }
+
+  async resizeTask(
+    taskId: number,
+    bounds: DisplayTaskBounds,
+    forceFreeform: boolean = true
+  ): Promise<void> {
+    if (!this.adb) return;
+    const clamped = forceFreeform
+      ? this.clampBounds(bounds)
+      : { left: 0, top: 0, right: this.currentWidth, bottom: this.currentHeight };
+
+    this.minimizedTaskIds.delete(taskId);
+    const matched = this.lastKnownTasks.find((t) => t.taskId === taskId);
+    if (forceFreeform) {
+      this.taskBoundsMap.set(taskId, clamped);
+      if (matched) {
+        this.packageBoundsMap.set(matched.packageName, clamped);
+      }
+    }
+
+    await this.sendControlCommand(
+      `RESIZE_TASK|${taskId}|${clamped.left}|${clamped.top}|${clamped.right}|${clamped.bottom}|${
+        forceFreeform ? 1 : 0
+      }`
+    );
+
+    await this.adb.subprocess.noneProtocol
+      .spawnWaitText(
+        `am task resize ${taskId} ${clamped.left} ${clamped.top} ${clamped.right} ${clamped.bottom}`
+      )
+      .catch(() => '');
+
+    await this.refreshDisplayTasks();
+  }
+
+  async maximizeTask(taskId: number): Promise<void> {
+    await this.resizeTask(
+      taskId,
+      { left: 0, top: 0, right: this.currentWidth, bottom: this.currentHeight },
+      false
+    );
+  }
+
+  async minimizeTask(taskId: number): Promise<void> {
+    if (!this.adb || this.logicalDisplayId === null) return;
+    this.minimizedTaskIds.add(taskId);
+    const displayId = this.logicalDisplayId;
+
+    const tasks = await this.refreshDisplayTasks();
+    const target = tasks.find((t) => t.taskId === taskId);
+    if (target && !this.isFullscreenBounds(target.bounds)) {
+      this.taskBoundsMap.set(taskId, target.bounds);
+      this.packageBoundsMap.set(target.packageName, target.bounds);
+    }
+
+    // Bring SeconDex DesktopHomeActivity fullscreen on the virtual display to hide minimized task(s)
+    const homeCmd = `am start --display ${displayId} --windowingMode 1 -n ${COMPANION_DESKTOP_HOME_COMPONENT}`;
+    const homeOut = await this.adb.subprocess.noneProtocol.spawnWaitText(homeCmd).catch(() => '');
+    if (homeOut.toLowerCase().includes('error')) {
+      await this.adb.subprocess.noneProtocol
+        .spawnWaitText(`input -d ${displayId} keyevent ${AndroidKey.Home}`)
+        .catch(() => '');
+    }
+
+    // Re-raise any remaining non-minimized tasks above DesktopHomeActivity
+    const remaining = tasks.filter((t) => t.taskId !== taskId && !this.minimizedTaskIds.has(t.taskId));
+    for (const other of remaining) {
+      await this.sendControlCommand(`FOCUS_TASK|${other.taskId}`);
+      if (other.component) {
+        const compArg = other.component.includes('/') ? `-n ${other.component}` : `-p ${other.packageName}`;
+        await this.adb.subprocess.noneProtocol
+          .spawnWaitText(`am start --display ${displayId} --windowingMode 5 ${compArg}`)
+          .catch(() => '');
+      }
+      const saved = this.taskBoundsMap.get(other.taskId) ?? other.bounds;
+      if (!this.isFullscreenBounds(saved)) {
+        await this.sendControlCommand(
+          `RESIZE_TASK|${other.taskId}|${saved.left}|${saved.top}|${saved.right}|${saved.bottom}|1`
+        );
+        await this.adb.subprocess.noneProtocol
+          .spawnWaitText(
+            `am task resize ${other.taskId} ${saved.left} ${saved.top} ${saved.right} ${saved.bottom}`
+          )
+          .catch(() => '');
+      }
+    }
+
+    await this.refreshDisplayTasks();
+  }
+
+  async restoreTask(taskId: number): Promise<void> {
+    if (!this.adb || this.logicalDisplayId === null) return;
+    this.minimizedTaskIds.delete(taskId);
+    const displayId = this.logicalDisplayId;
+    const tasks = this.lastKnownTasks.length > 0 ? this.lastKnownTasks : await this.refreshDisplayTasks();
+    const target = tasks.find((t) => t.taskId === taskId);
+
+    await this.sendControlCommand(`FOCUS_TASK|${taskId}`);
+    if (target) {
+      const saved =
+        this.taskBoundsMap.get(taskId) ??
+        this.packageBoundsMap.get(target.packageName) ??
+        (this.isFullscreenBounds(target.bounds)
+          ? this.computeDefaultFloatingBounds(0)
+          : target.bounds);
+      const compArg = target.component.includes('/') ? `-n ${target.component}` : `-p ${target.packageName}`;
+      await this.adb.subprocess.noneProtocol
+        .spawnWaitText(`am start --display ${displayId} --windowingMode 5 ${compArg}`)
+        .catch(() => '');
+      await this.resizeTask(taskId, saved, true);
+    } else {
+      await this.refreshDisplayTasks();
+    }
+  }
+
+  async closeTask(taskId: number, packageName: string): Promise<void> {
+    if (!this.adb) return;
+    this.minimizedTaskIds.delete(taskId);
+    const res = await this.sendControlCommand(`CLOSE_TASK|${taskId}`);
+    const ok = res ? res.includes('"ok":true') : false;
+    if (!ok) {
+      await this.adb.subprocess.noneProtocol
+        .spawnWaitText(`am force-stop ${packageName}`)
+        .catch(() => '');
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    await this.refreshDisplayTasks();
+  }
+
   async startApp(packageName: string, preferFreeformWindow: boolean = true): Promise<void> {
     if (!this.adb) return;
-    const displayArg = this.logicalDisplayId !== null ? `--display ${this.logicalDisplayId}` : '';
+    const displayId = this.logicalDisplayId;
+    const displayArg = displayId !== null ? `--display ${displayId}` : '';
     const windowModeArg = preferFreeformWindow ? '--windowingMode 5' : '';
+
+    const currentTasks = await this.refreshDisplayTasks();
+    const targetBounds =
+      this.packageBoundsMap.get(packageName) ??
+      this.computeDefaultFloatingBounds(currentTasks.length);
+
+    let component: string | undefined;
     try {
       const resolved = await this.adb.subprocess.noneProtocol.spawnWaitText(
         `cmd package resolve-activity --brief ${packageName}`
       );
-      const component = resolved
+      component = resolved
         .split('\n')
         .map((line) => line.trim())
         .filter((line) => line.includes('/'))
         .pop();
-      if (component) {
-        await this.adb.subprocess.noneProtocol.spawnWaitText(
-          `am start ${displayArg} ${windowModeArg} -n ${component}`.trim()
-        );
-        return;
-      }
     } catch {
-      // Fallback via monkey
+      component = undefined;
     }
-    await this.adb.subprocess.noneProtocol
-      .spawnWaitText(`monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`)
-      .catch(() => undefined);
+
+    let launchedViaShellCtrl = false;
+    if (displayId !== null) {
+      const ctrlRes = await this.sendControlCommand(
+        `LAUNCH|${packageName}|${component || ''}|${displayId}|${preferFreeformWindow ? 1 : 0}|${
+          targetBounds.left
+        }|${targetBounds.top}|${targetBounds.right}|${targetBounds.bottom}`
+      );
+      launchedViaShellCtrl = Boolean(ctrlRes && ctrlRes.includes('"ok":true'));
+    }
+
+    if (!launchedViaShellCtrl) {
+      if (component) {
+        await this.adb.subprocess.noneProtocol
+          .spawnWaitText(`am start ${displayArg} ${windowModeArg} -n ${component}`.trim())
+          .catch(() => undefined);
+      } else {
+        await this.adb.subprocess.noneProtocol
+          .spawnWaitText(`monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`)
+          .catch(() => undefined);
+      }
+    }
+
+    // Wait briefly for Task creation, then verify & enforce freeform bounds if ROM opened it fullscreen
+    await new Promise((r) => setTimeout(r, 480));
+    const tasksAfter = await this.refreshDisplayTasks();
+    const launchedTask = tasksAfter.find((t) => t.packageName === packageName);
+    if (launchedTask) {
+      this.minimizedTaskIds.delete(launchedTask.taskId);
+      if (preferFreeformWindow && (launchedTask.windowingMode !== 5 || this.isFullscreenBounds(launchedTask.bounds))) {
+        await this.resizeTask(launchedTask.taskId, targetBounds, true);
+      }
+    }
   }
 
   async setDeviceClipboard(text: string): Promise<void> {
@@ -1250,6 +1868,13 @@ export class UsbVirtualDisplaySession {
   async disconnect(): Promise<void> {
     this.isClosed = true;
     this.stopCurrentLoop();
+    await this.stopShellDisplayProcess();
+
+    if (this.adb) {
+      await this.adb.subprocess.noneProtocol
+        .spawnWaitText(`pkill -f ${COMPANION_SHELL_SERVER_CLASS}`)
+        .catch(() => undefined);
+    }
 
     if (this.adb && this.startedCompanionService) {
       await this.adb.subprocess.noneProtocol
@@ -1278,6 +1903,10 @@ export class UsbVirtualDisplaySession {
     this.createdOverlayDisplay = false;
     this.startedCompanionService = false;
     this.deviceInfo = null;
+    this.minimizedTaskIds.clear();
+    this.taskBoundsMap.clear();
+    this.packageBoundsMap.clear();
+    this.lastKnownTasks = [];
   }
 }
 

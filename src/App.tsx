@@ -16,8 +16,10 @@ import {
   type ConnectionMode,
   type ConnectionPhase,
   type DemoVirtualAppState,
+  type DisplayTaskBounds,
   type FloatingWindowState,
   type PointerAction,
+  type RemoteDisplayTask,
   type StreamMetrics,
   type TouchRipple,
   type VirtualDisplayProfile,
@@ -80,6 +82,7 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [deviceInfo, setDeviceInfo] = useState<ConnectedDeviceInfo | null>(null);
   const [metrics, setMetrics] = useState<StreamMetrics | null>(null);
+  const [remoteTasks, setRemoteTasks] = useState<RemoteDisplayTask[]>([]);
   const [apps, setApps] = useState<AndroidAppEntry[]>(DEFAULT_DEMO_APPS);
   const [isLauncherOpen, setIsLauncherOpen] = useState(false);
   const [deviceClipboard, setDeviceClipboard] = useState('');
@@ -283,6 +286,7 @@ export default function App() {
     setInstallProgress(null);
     setDeviceInfo(null);
     setMetrics(null);
+    setRemoteTasks([]);
     setApps(DEFAULT_DEMO_APPS);
   }, []);
 
@@ -293,6 +297,7 @@ export default function App() {
     setErrorMessage(null);
     setInstallProgress(null);
     setMetrics(null);
+    setRemoteTasks([]);
     openWindow('virtual-monitor');
 
     const session = new UsbVirtualDisplaySession();
@@ -308,6 +313,7 @@ export default function App() {
         onAppsDiscovered: (discovered) => {
           if (discovered.length > 0) setApps(discovered);
         },
+        onTasksChanged: (tasks) => setRemoteTasks(tasks),
         onMetrics: (m) => setMetrics(m),
         onClipboardFromDevice: (text) => {
           setDeviceClipboard(text);
@@ -419,10 +425,45 @@ export default function App() {
     setErrorMessage(null);
     setMode('demo');
     setPhase('disconnected');
+    setRemoteTasks([]);
     setApps(DEFAULT_DEMO_APPS);
     openWindow('virtual-monitor');
     showToast('Simulador de pantalla virtual DeX iniciado');
   }, [openWindow, showToast]);
+
+  const handleRefreshRemoteTasks = useCallback(() => {
+    void usbSessionRef.current?.refreshDisplayTasks();
+  }, []);
+
+  const handleResizeRemoteTask = useCallback(
+    (taskId: number, bounds: DisplayTaskBounds, forceFreeform: boolean = true) => {
+      void usbSessionRef.current?.resizeTask(taskId, bounds, forceFreeform);
+    },
+    []
+  );
+
+  const handleMinimizeRemoteTask = useCallback(
+    (taskId: number) => {
+      void usbSessionRef.current?.minimizeTask(taskId);
+      showToast('Ventana minimizada en la pantalla virtual');
+    },
+    [showToast]
+  );
+
+  const handleRestoreRemoteTask = useCallback(
+    (taskId: number) => {
+      void usbSessionRef.current?.restoreTask(taskId);
+    },
+    []
+  );
+
+  const handleCloseRemoteTask = useCallback(
+    (taskId: number, packageName: string) => {
+      void usbSessionRef.current?.closeTask(taskId, packageName);
+      showToast('Aplicación cerrada en el display virtual');
+    },
+    [showToast]
+  );
 
   const handlePointerAction = useCallback(
     (action: PointerAction, normX: number, normY: number) => {
@@ -803,6 +844,7 @@ export default function App() {
           onSelectProfile={setProfile}
           deviceInfo={deviceInfo}
           metrics={metrics}
+          remoteTasks={remoteTasks}
           companionAvailability={companionAvailability}
           installProgress={installProgress}
           canvasRef={canvasRef}
@@ -823,6 +865,11 @@ export default function App() {
           onOpenSettings={() => openWindow('connection')}
           onTakeSnapshot={() => void handleTakeSnapshot()}
           onToggleFullscreen={handleToggleFullscreen}
+          onRefreshTasks={handleRefreshRemoteTasks}
+          onResizeTask={handleResizeRemoteTask}
+          onMinimizeTask={handleMinimizeRemoteTask}
+          onRestoreTask={handleRestoreRemoteTask}
+          onCloseTask={handleCloseRemoteTask}
           onPointerAction={handlePointerAction}
           onWheelScroll={handleWheelScroll}
           onKeyInput={handleMonitorKeyInput}

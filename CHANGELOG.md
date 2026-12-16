@@ -2,6 +2,23 @@
 
 Todas las modificaciones, características y versiones de SeconDex quedan registradas en este documento.
 
+## [1.6.0] — 2026-12-15
+### Añadido / Corregido
+- **Apertura en modo ventana flotante (Freeform), minimizado y redimensionado real de apps Android**:
+  - Corregido `ShellDisplayServer.java` para aplicar las banderas `VIRTUAL_DISPLAY_FLAG_SHOULD_SHOW_SYSTEM_DECORATIONS` (`1 << 9`) y `VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH` (`1 << 6`) en el `VirtualDisplay` oculto, marcando el `Presentation` de fondo como `FLAG_NOT_FOCUSABLE | FLAG_NOT_TOUCHABLE` para no interferir con el foco ni los bordes de las ventanas.
+  - Incorporado `DesktopHomeActivity.java` (`CATEGORY_SECONDARY_HOME`) como escritorio secundario de respaldo para minimizar y restaurar aplicaciones sin afectar la pantalla principal del teléfono.
+  - Añadido socket de control `localabstract:secondex_companion_ctrl` en `ShellDisplayServer` (`LAUNCH`, `LIST_TASKS`, `RESIZE_TASK`, `FOCUS_TASK`, `CLOSE_TASK`) usando `ActivityOptions.setLaunchBounds` + `android.activity.windowingMode = 5` e `IActivityTaskManager`, con respaldo ADB estándar (`am start --windowingMode 5` + `am task resize`).
+  - Nueva barra **Ventanas** dentro de `VirtualMonitorViewport` con gestión de cada app abierta en el display virtual: **Minimizar / Restaurar**, presets **Ventana (62%)**, **Móvil**, **Mitad Izq/Der**, **Maximizar**, **Redimensionar** (marco interactivo directo sobre el canvas) y **Cerrar**.
+  - Actualizado `public/secondex-companion.apk` a `versionCode=4` (`1.6.0`).
+
+## [1.5.0] — 2026-12-15
+### Añadido / Corregido
+- **Display público oculto automático sin diálogo de proyección (`ShellDisplayServer`)**:
+  - Incorporado `ShellDisplayServer.java` dentro de `com.secondex.companion`, ejecutado bajo el usuario `shell` (`UID 2000`) vía `app_process` directamente sobre la sesión WebUSB/ADB autenticada (`CLASSPATH=<apkPath> app_process /system/bin com.secondex.companion.ShellDisplayServer <w> <h> <dpi>`).
+  - Al disponer de `CAPTURE_VIDEO_OUTPUT`, `DisplayManager.createVirtualDisplay` crea un display **público y oculto** (`VIRTUAL_DISPLAY_FLAG_PUBLIC | VIRTUAL_DISPLAY_FLAG_PRESENTATION | VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY`) **sin dibujar miniatura sobre la pantalla del teléfono** y **sin mostrar el diálogo de confirmación de `MediaProjection`**, resolviendo el estado *"Display privado de respaldo (permiso de proyección pendiente)"*.
+  - Añadido `MediaProjection.Callback` obligatorio en `VirtualDisplayService.java` para compatibilidad completa con Android 14/15 en el flujo de respaldo Tier 2.
+  - Actualizado `public/secondex-companion.apk` a `versionCode=3` (`1.5.0`) con detección y oferta automática de actualización desde `v1.4.0` o anteriores.
+
 ## [1.4.0] — 2026-12-15
 ### Corregido
 - **Pantalla negra en el VirtualDisplay de SeconDex Companion**:

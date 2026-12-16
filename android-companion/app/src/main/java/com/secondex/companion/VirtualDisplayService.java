@@ -200,6 +200,12 @@ public class VirtualDisplayService extends Service {
                 if (mpm != null) {
                     mediaProjection = mpm.getMediaProjection(resultCode, projectionData);
                     if (mediaProjection != null) {
+                        mediaProjection.registerCallback(new MediaProjection.Callback() {
+                            @Override
+                            public void onStop() {
+                                releaseDisplay();
+                            }
+                        }, imageHandler);
                         int pubFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
                                 | DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                                 | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
@@ -503,6 +509,12 @@ public class VirtualDisplayService extends Service {
         @Override
         protected void onCreate(Bundle savedInstanceState) {
             super.onCreate(savedInstanceState);
+            if (getWindow() != null) {
+                getWindow().addFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                );
+            }
 
             LinearLayout root = new LinearLayout(getContext());
             root.setOrientation(LinearLayout.VERTICAL);

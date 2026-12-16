@@ -113,6 +113,24 @@ export interface StreamMetrics {
   codec: string;
 }
 
+export interface DisplayTaskBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface RemoteDisplayTask {
+  taskId: number;
+  packageName: string;
+  label: string;
+  component: string;
+  bounds: DisplayTaskBounds;
+  windowingMode: number;
+  visible: boolean;
+  isMinimized: boolean;
+}
+
 export interface CaptureEntry {
   id: string;
   dataUrl: string;

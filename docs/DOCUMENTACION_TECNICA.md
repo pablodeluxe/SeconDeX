@@ -56,32 +56,32 @@ A diferencia de soluciones que requieren compilar, alojar o empujar un servidor 
 ### 2.2 Detección de SeconDex Companion APK e Instalación por USB
 1. Tras autenticar `new Adb(transport)`, SeconDex pasa a la fase `checking_companion` y consulta:
    - `pm path com.secondex.companion` (y respaldo `pm list packages com.secondex.companion`)
-   - `dumpsys package com.secondex.companion | grep versionName`
-2. **Si `com.secondex.companion` está instalado**:
+   - `dumpsys package com.secondex.companion | grep -E "versionCode|versionName"`
+2. **Si `com.secondex.companion` está instalado y actualizado (`versionCode >= 3`)**:
    - Entra en fase `starting_companion`.
-   - Limpia cualquier `overlay_display_devices` previo para que no aparezca miniatura sobre `Display 0`.
-   - Otorga permisos `appops set com.secondex.companion PROJECT_MEDIA allow` y `POST_NOTIFICATION allow`.
-   - Ejecuta `am start-foreground-service -n com.secondex.companion/.VirtualDisplayService --ei width <W> --ei height <H> --ei dpi <DPI>`.
-3. **Si `com.secondex.companion` NO está instalado**:
+   - Limpia cualquier `overlay_display_devices` o proceso previo para evitar miniaturas sobre `Display 0`.
+   - **Nivel 1 (Display público automático vía `ShellDisplayServer`)**: obtiene la ruta del APK con `pm path` y ejecuta `CLASSPATH="<apkPath>" app_process /system/bin com.secondex.companion.ShellDisplayServer <W> <H> <DPI>` bajo el usuario `shell` (`UID 2000`). Al contar con `CAPTURE_VIDEO_OUTPUT`, crea un `VirtualDisplay` **público y oculto** sin diálogo de confirmación de `MediaProjection`.
+   - **Nivel 2 (Respaldo vía `MainActivity` + `VirtualDisplayService`)**: si algún fabricante restringe `app_process`, inicia `MainActivity --ez auto_project true` solicitando el token de `MediaProjection` y delegando en `VirtualDisplayService`.
+3. **Si `com.secondex.companion` NO está instalado o tiene una versión anterior**:
    - Pausa en fase `companion_missing` manteniendo abierta la sesión ADB autenticada.
-   - Permite instalar el APK (`public/secondex-companion.apk` si existe o un archivo `.apk` local seleccionado por el usuario):
+   - Permite instalar/actualizar el APK (`public/secondex-companion.apk` o un archivo `.apk` local seleccionado por el usuario):
      - Valida la cabecera ZIP/APK (`0x50 0x4B 0x03 0x04`).
      - Transfiere el binario en bloques de 64 KB mediante `adb.sync().write()` hacia `/data/local/tmp/secondex-companion.apk`.
      - Ejecuta `pm install -r -t -g /data/local/tmp/secondex-companion.apk` y elimina el archivo temporal.
-     - Reverifica el paquete e inicia automáticamente `VirtualDisplayService`.
+     - Reverifica el paquete e inicia automáticamente el display oculto.
    - O bien permite continuar explícitamente con el modo `overlay_display_devices`.
 
 ### 2.3 Protocolo Companion (`SDXF`) y Creación de Display Virtual
 1. **Servicio Android (`android-companion/`)**:
-   - `VirtualDisplayService` crea un `ImageReader` (`RGBA_8888`) y registra un `VirtualDisplay` oculto mediante `DisplayManager.createVirtualDisplay(...)`.
-   - Abre un `LocalServerSocket("secondex_companion")` accesible desde WebUSB mediante `adb.createSocket('localabstract:secondex_companion')`.
-   - Emite paquetes binarios con cabecera `SDXF` de 24 bytes:
+   - `ShellDisplayServer` (UID `2000`) y `VirtualDisplayService` (respaldo Android App) crean un `ImageReader` (`RGBA_8888`), registran un `VirtualDisplay` oculto mediante `DisplayManager.createVirtualDisplay(...)` y adjuntan un `Presentation` de fondo para emitir cuadros inmediatos.
+   - Abren un `LocalServerSocket("secondex_companion")` accesible desde WebUSB mediante `adb.createSocket('localabstract:secondex_companion')`.
+   - Emiten paquetes binarios con cabecera `SDXF` de 24 bytes:
      `[4B magic 'SDXF'][4B displayId][4B width][4B height][4B format (0=Announce, 1=JPEG, 2=RGBA)][4B payloadLength][payload...]`.
 2. **Modo Respaldo Overlay ADB (`overlay_display_devices`)**:
    - Toma instantánea previa de IDs lógicos (`dumpsys display`) y de SurfaceFlinger (`dumpsys SurfaceFlinger --display-id`).
    - Si `profile.forceFreeform` está habilitado, aplica `enable_freeform_support`, `force_resizable_activities`, `enable_non_resizable_multi_window` y `force_desktop_mode_on_external_displays`.
    - Ejecuta `settings put global overlay_display_devices "<ancho>x<alto>/<dpi>"` y aísla el nuevo `logicalDisplayId` y `surfaceFlingerId`.
-   - Al desconectar (`disconnect()`), detiene `VirtualDisplayService` o elimina `overlay_display_devices`.
+   - Al desconectar (`disconnect()`), finaliza `ShellDisplayServer`, detiene `VirtualDisplayService` o elimina `overlay_display_devices`.
 
 ### 2.4 Flujo de Video (`Companion Socket` / `screencap -d`)
 - **Canal principal Companion (`SDXF`)**: lee cuadros JPEG directamente desde `localabstract:secondex_companion` y los renderiza con `createImageBitmap()` sobre `<canvas>`.
@@ -95,10 +95,11 @@ A diferencia de soluciones que requieren compilar, alojar o empujar un servidor 
 - **Teclado**:
   - Caracteres imprimibles: `input -d <logicalId> text "<texto_escapado>"` (con escape de caracteres de shell y espacios como `%s`).
   - Teclas especiales y navegación: `input -d <logicalId> keyevent <AndroidKeyCodeValue>` (definidos en `AndroidKey`).
-- **Lanzamiento de aplicaciones**:
+- **Lanzamiento de aplicaciones y gestión de ventanas (Freeform)**:
   - Consulta paquetes de usuario mediante `pm list packages -3`.
   - Resuelve la actividad principal con `cmd package resolve-activity --brief <packageName>`.
-  - Ejecuta `am start --display <logicalId> --windowingMode 5 -n <component>` (donde `5` corresponde a `WINDOWING_MODE_FREEFORM`) con respaldo vía `monkey`.
+  - En modo Freeform, inicia la app mediante el socket de control `localabstract:secondex_companion_ctrl` (`LAUNCH` con `ActivityOptions.setLaunchBounds` + `android.activity.windowingMode = 5`) o mediante `am start --display <logicalId> --windowingMode 5 -n <component>`, aplicando luego `RESIZE_TASK` / `am task resize` si la ROM la abrió inicialmente maximizada.
+  - Descubre las tareas activas en el display (`LIST_TASKS` / `am stack list` / `dumpsys activity activities`) para minimizar (`DesktopHomeActivity`), restaurar, ajustar tamaño (presets o marco visual interactivo) y cerrar ventanas desde el monitor virtual.
 - **Portapapeles y capturas**:
   - Escritura hacia Android mediante `cmd clipboard set text "<contenido>"`.
   - Instantáneas en PNG mediante `canvas.toBlob(..., 'image/png')`.

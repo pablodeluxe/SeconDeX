@@ -10,8 +10,8 @@ android {
         applicationId = "com.secondex.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.4.0"
+        versionCode = 4
+        versionName = "1.6.0"
     }
 
     buildTypes {

@@ -1,8 +1,10 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  AppWindow,
   Camera,
   Check,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
@@ -10,13 +12,19 @@ import {
   Layers,
   Loader2,
   Maximize,
+  Maximize2,
+  Minimize2,
+  Minus,
   Monitor,
+  Move,
   Play,
   PowerOff,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Usb,
+  X,
 } from 'lucide-react';
 import type {
   CompanionApkAvailability,
@@ -24,7 +32,9 @@ import type {
   ConnectionMode,
   ConnectionPhase,
   DemoVirtualAppState,
+  DisplayTaskBounds,
   PointerAction,
+  RemoteDisplayTask,
   StreamMetrics,
   TouchRipple,
   VirtualDisplayProfile,
@@ -41,6 +51,7 @@ interface VirtualMonitorViewportProps {
   onSelectProfile: (profile: VirtualDisplayProfile) => void;
   deviceInfo: ConnectedDeviceInfo | null;
   metrics: StreamMetrics | null;
+  remoteTasks: RemoteDisplayTask[];
   companionAvailability: CompanionApkAvailability;
   installProgress: number | null;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -61,6 +72,11 @@ interface VirtualMonitorViewportProps {
   onOpenSettings: () => void;
   onTakeSnapshot: () => void;
   onToggleFullscreen: () => void;
+  onRefreshTasks: () => void;
+  onResizeTask: (taskId: number, bounds: DisplayTaskBounds, forceFreeform?: boolean) => void;
+  onMinimizeTask: (taskId: number) => void;
+  onRestoreTask: (taskId: number) => void;
+  onCloseTask: (taskId: number, packageName: string) => void;
   onPointerAction: (action: PointerAction, normX: number, normY: number) => void;
   onWheelScroll: (normX: number, normY: number, deltaX: number, deltaY: number) => void;
   onKeyInput: (e: React.KeyboardEvent<HTMLDivElement>) => void;
@@ -89,6 +105,7 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
   onSelectProfile,
   deviceInfo,
   metrics,
+  remoteTasks,
   companionAvailability,
   installProgress,
   canvasRef,
@@ -109,6 +126,11 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
   onOpenSettings,
   onTakeSnapshot,
   onToggleFullscreen,
+  onRefreshTasks,
+  onResizeTask,
+  onMinimizeTask,
+  onRestoreTask,
+  onCloseTask,
   onPointerAction,
   onWheelScroll,
   onKeyInput,
@@ -119,6 +141,146 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
 }) => {
   const isPointerDownRef = useRef(false);
   const apkInputRef = useRef<HTMLInputElement | null>(null);
+  const stageWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null);
+  const [editingTaskId, setEditingTaskId] = useState<number | null>(null);
+  const [draftBounds, setDraftBounds] = useState<DisplayTaskBounds | null>(null);
+
+  const dispW = metrics?.width || profile.width;
+  const dispH = metrics?.height || profile.height;
+
+  const selectedTask =
+    remoteTasks.find((t) => t.taskId === selectedTaskId) ??
+    remoteTasks.find((t) => !t.isMinimized) ??
+    remoteTasks[0] ??
+    null;
+
+  useEffect(() => {
+    if (editingTaskId !== null && !remoteTasks.some((t) => t.taskId === editingTaskId)) {
+      setEditingTaskId(null);
+      setDraftBounds(null);
+    }
+  }, [editingTaskId, remoteTasks]);
+
+  const applyPreset = (
+    task: RemoteDisplayTask,
+    preset: 'floating' | 'phone' | 'left' | 'right' | 'maximize'
+  ) => {
+    setSelectedTaskId(task.taskId);
+    setEditingTaskId(null);
+    setDraftBounds(null);
+    if (preset === 'maximize') {
+      onResizeTask(task.taskId, { left: 0, top: 0, right: dispW, bottom: dispH }, false);
+      return;
+    }
+    if (preset === 'left') {
+      onResizeTask(
+        task.taskId,
+        { left: 8, top: 8, right: Math.round(dispW / 2) - 4, bottom: dispH - 8 },
+        true
+      );
+      return;
+    }
+    if (preset === 'right') {
+      onResizeTask(
+        task.taskId,
+        { left: Math.round(dispW / 2) + 4, top: 8, right: dispW - 8, bottom: dispH - 8 },
+        true
+      );
+      return;
+    }
+    if (preset === 'phone') {
+      const w = Math.min(440, Math.round(dispW * 0.45));
+      const h = Math.min(680, Math.round(dispH * 0.88));
+      const left = Math.round((dispW - w) / 2);
+      const top = Math.round((dispH - h) / 2);
+      onResizeTask(task.taskId, { left, top, right: left + w, bottom: top + h }, true);
+      return;
+    }
+    const w = Math.max(380, Math.round(dispW * 0.62));
+    const h = Math.max(340, Math.round(dispH * 0.78));
+    const left = Math.round((dispW - w) / 2);
+    const top = Math.round((dispH - h) / 2);
+    onResizeTask(task.taskId, { left, top, right: left + w, bottom: top + h }, true);
+  };
+
+  const toggleVisualResizeEditor = (task: RemoteDisplayTask) => {
+    if (editingTaskId === task.taskId) {
+      setEditingTaskId(null);
+      setDraftBounds(null);
+      return;
+    }
+    const isFull =
+      task.bounds.left <= 6 &&
+      task.bounds.top <= 6 &&
+      task.bounds.right >= dispW - 6 &&
+      task.bounds.bottom >= dispH - 6;
+    const initial: DisplayTaskBounds = isFull
+      ? {
+          left: Math.round(dispW * 0.14),
+          top: Math.round(dispH * 0.1),
+          right: Math.round(dispW * 0.86),
+          bottom: Math.round(dispH * 0.9),
+        }
+      : { ...task.bounds };
+    setSelectedTaskId(task.taskId);
+    setEditingTaskId(task.taskId);
+    setDraftBounds(initial);
+  };
+
+  const startVisualFrameDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    modeDrag: 'move' | 'se' | 'e' | 's' | 'nw'
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!draftBounds || !stageWrapperRef.current || editingTaskId === null) return;
+    const stageRect = stageWrapperRef.current.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initial = { ...draftBounds };
+    const activeId = editingTaskId;
+    let latestBounds = initial;
+
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ((ev.clientX - startX) / Math.max(1, stageRect.width)) * dispW;
+      const dy = ((ev.clientY - startY) / Math.max(1, stageRect.height)) * dispH;
+      const minW = 280;
+      const minH = 220;
+      let next = { ...initial };
+
+      if (modeDrag === 'move') {
+        const w = initial.right - initial.left;
+        const h = initial.bottom - initial.top;
+        const l = Math.max(0, Math.min(dispW - w, Math.round(initial.left + dx)));
+        const t = Math.max(0, Math.min(dispH - h, Math.round(initial.top + dy)));
+        next = { left: l, top: t, right: l + w, bottom: t + h };
+      } else {
+        if (modeDrag === 'se' || modeDrag === 'e') {
+          next.right = Math.max(initial.left + minW, Math.min(dispW, Math.round(initial.right + dx)));
+        }
+        if (modeDrag === 'se' || modeDrag === 's') {
+          next.bottom = Math.max(initial.top + minH, Math.min(dispH, Math.round(initial.bottom + dy)));
+        }
+        if (modeDrag === 'nw') {
+          next.left = Math.max(0, Math.min(initial.right - minW, Math.round(initial.left + dx)));
+          next.top = Math.max(0, Math.min(initial.bottom - minH, Math.round(initial.top + dy)));
+        }
+      }
+      latestBounds = next;
+      setDraftBounds(next);
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      onResizeTask(activeId, latestBounds, true);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  };
 
   const computeNormalizedCoords = (
     e: React.PointerEvent<HTMLElement> | React.WheelEvent<HTMLElement>
@@ -320,20 +482,235 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
         </div>
       </div>
 
+      {/* Android App Windows Bar (Streaming USB only) */}
+      {isStreamingUsb && (
+        <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-slate-900/75 px-3 text-[11px] text-slate-300">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            <span className="shrink-0 font-medium text-slate-400">Ventanas:</span>
+            {remoteTasks.length === 0 ? (
+              <span className="truncate text-slate-500">
+                Ninguna app abierta (abrí una desde el Lanzador)
+              </span>
+            ) : (
+              remoteTasks.map((task) => {
+                const isSelected = selectedTask?.taskId === task.taskId;
+                const w = Math.max(0, task.bounds.right - task.bounds.left);
+                const h = Math.max(0, task.bounds.bottom - task.bounds.top);
+                return (
+                  <button
+                    key={task.taskId}
+                    type="button"
+                    onClick={() => {
+                      setSelectedTaskId(task.taskId);
+                      if (task.isMinimized) {
+                        onRestoreTask(task.taskId);
+                      }
+                    }}
+                    className={`flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-0.5 transition-colors whitespace-nowrap ${
+                      task.isMinimized
+                        ? 'border-white/10 bg-white/[0.03] text-slate-400 opacity-75 hover:bg-white/10'
+                        : isSelected
+                        ? 'border-blue-400/50 bg-blue-500/20 text-blue-100'
+                        : 'border-white/10 bg-white/[0.06] text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <AppWindow className="h-3 w-3 shrink-0 text-blue-400" />
+                    <span>{task.label}</span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {task.isMinimized ? 'min' : `${w}×${h}`}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {selectedTask && (
+              <>
+                <button
+                  type="button"
+                  title={selectedTask.isMinimized ? 'Restaurar ventana' : 'Minimizar ventana'}
+                  onClick={() =>
+                    selectedTask.isMinimized
+                      ? onRestoreTask(selectedTask.taskId)
+                      : onMinimizeTask(selectedTask.taskId)
+                  }
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 py-1 text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap"
+                >
+                  {selectedTask.isMinimized ? (
+                    <Maximize2 className="h-3 w-3 text-emerald-300" />
+                  ) : (
+                    <Minus className="h-3 w-3 text-amber-300" />
+                  )}
+                  <span className="hidden lg:inline">
+                    {selectedTask.isMinimized ? 'Restaurar' : 'Minimizar'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Modo Ventana Flotante (62%)"
+                  onClick={() => applyPreset(selectedTask, 'floating')}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 py-1 text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap"
+                >
+                  <Minimize2 className="h-3 w-3 text-blue-300" />
+                  <span className="hidden xl:inline">Ventana</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Ventana Vertical Móvil"
+                  onClick={() => applyPreset(selectedTask, 'phone')}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap"
+                >
+                  <Smartphone className="h-3 w-3 text-slate-300" />
+                </button>
+
+                <button
+                  type="button"
+                  title="Mitad Izquierda"
+                  onClick={() => applyPreset(selectedTask, 'left')}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap"
+                >
+                  <Columns2 className="h-3 w-3 text-slate-300" />
+                  <span className="text-[10px]">I</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Mitad Derecha"
+                  onClick={() => applyPreset(selectedTask, 'right')}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap"
+                >
+                  <Columns2 className="h-3 w-3 text-slate-300" />
+                  <span className="text-[10px]">D</span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Maximizar ventana"
+                  onClick={() => applyPreset(selectedTask, 'maximize')}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-1.5 py-1 text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap"
+                >
+                  <Maximize className="h-3 w-3 text-slate-300" />
+                </button>
+
+                <button
+                  type="button"
+                  title="Mover o redimensionar manualmente sobre la pantalla"
+                  onClick={() => toggleVisualResizeEditor(selectedTask)}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 transition-colors whitespace-nowrap ${
+                    editingTaskId === selectedTask.taskId
+                      ? 'border-blue-400 bg-blue-500/30 text-white'
+                      : 'border-white/10 bg-white/[0.05] text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <Move className="h-3 w-3 text-blue-300" />
+                  <span className="hidden md:inline">
+                    {editingTaskId === selectedTask.taskId ? 'Listo' : 'Redimensionar'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  title="Cerrar aplicación"
+                  onClick={() => onCloseTask(selectedTask.taskId, selectedTask.packageName)}
+                  className="inline-flex items-center justify-center rounded-md border border-red-500/20 bg-red-500/10 p-1 text-red-300 transition-colors hover:bg-red-500/25"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              title="Actualizar lista de ventanas activas"
+              onClick={onRefreshTasks}
+              className="inline-flex items-center justify-center rounded-md border border-white/10 bg-white/[0.04] p-1 text-slate-300 transition-colors hover:bg-white/10"
+            >
+              <RefreshCw className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main viewport canvas area */}
       <div className="relative flex flex-1 min-h-0 items-center justify-center overflow-hidden">
-        {/* Real WebUSB Canvas */}
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onWheel={handleWheel}
-          onContextMenu={(e) => e.preventDefault()}
-          className={`max-h-full max-w-full cursor-crosshair select-none object-contain outline-none ${
-            isStreamingUsb ? 'block' : 'hidden'
+        {/* Real WebUSB Canvas + Visual Resize Frame */}
+        <div
+          ref={stageWrapperRef}
+          className={`relative max-h-full max-w-full items-center justify-center ${
+            isStreamingUsb ? 'inline-flex' : 'hidden'
           }`}
-        />
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onWheel={handleWheel}
+            onContextMenu={(e) => e.preventDefault()}
+            className="block max-h-full max-w-full cursor-crosshair select-none outline-none"
+          />
+
+          {/* Interactive Window Move / Resize Frame */}
+          {editingTaskId !== null && draftBounds && (
+            <div className="absolute inset-0 z-20 bg-slate-950/35">
+              <div
+                style={{
+                  left: `${(draftBounds.left / dispW) * 100}%`,
+                  top: `${(draftBounds.top / dispH) * 100}%`,
+                  width: `${((draftBounds.right - draftBounds.left) / dispW) * 100}%`,
+                  height: `${((draftBounds.bottom - draftBounds.top) / dispH) * 100}%`,
+                }}
+                className="absolute flex flex-col rounded-lg border-2 border-blue-400 bg-blue-500/15 shadow-[0_0_0_1px_rgba(15,23,42,0.8)]"
+              >
+                <div
+                  onPointerDown={(e) => startVisualFrameDrag(e, 'move')}
+                  className="flex h-7 shrink-0 cursor-move items-center justify-between gap-2 rounded-t-md bg-blue-600/85 px-2.5 text-[11px] font-medium text-white select-none"
+                >
+                  <span className="truncate">
+                    Arrastrar · {draftBounds.right - draftBounds.left}×
+                    {draftBounds.bottom - draftBounds.top}
+                  </span>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => {
+                      setEditingTaskId(null);
+                      setDraftBounds(null);
+                    }}
+                    className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] hover:bg-white/30"
+                  >
+                    Listo
+                  </button>
+                </div>
+
+                {/* Top-left resize handle */}
+                <div
+                  onPointerDown={(e) => startVisualFrameDrag(e, 'nw')}
+                  className="absolute -left-1.5 -top-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-full border border-white bg-blue-500"
+                />
+                {/* Right edge resize handle */}
+                <div
+                  onPointerDown={(e) => startVisualFrameDrag(e, 'e')}
+                  className="absolute inset-y-3 -right-1 w-2 cursor-ew-resize"
+                />
+                {/* Bottom edge resize handle */}
+                <div
+                  onPointerDown={(e) => startVisualFrameDrag(e, 's')}
+                  className="absolute inset-x-3 -bottom-1 h-2 cursor-ns-resize"
+                />
+                {/* Bottom-right corner resize handle */}
+                <div
+                  onPointerDown={(e) => startVisualFrameDrag(e, 'se')}
+                  className="absolute -bottom-1.5 -right-1.5 h-4 w-4 cursor-nwse-resize rounded-full border-2 border-white bg-blue-500 shadow"
+                />
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Ephemeral touch ripples */}
         {ripples.map((r) => (
@@ -478,13 +855,13 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
                 </div>
                 <h3 className="font-display text-xl font-semibold text-white">
                   {deviceInfo?.companionUpdateRequired
-                    ? `Actualización requerida para SeconDex Companion (v1.4.0)`
+                    ? `Actualización requerida para SeconDex Companion (v1.6.0)`
                     : 'SeconDex Companion APK no está instalado'}
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-300">
                   {deviceInfo?.companionUpdateRequired ? (
                     <>
-                      Tenés instalada la versión <span className="font-mono text-slate-100">v{deviceInfo.companionVersion || '1.3.0'}</span>. Actualizá a <span className="font-mono text-slate-100">v1.4.0</span> para habilitar el escritorio de fondo en el VirtualDisplay y la autorización pública por MediaProjection sin pantalla negra.
+                      Tenés instalada la versión <span className="font-mono text-slate-100">v{deviceInfo.companionVersion || '1.5.0'}</span>. Actualizá a <span className="font-mono text-slate-100">v1.6.0</span> para abrir aplicaciones directamente en ventanas flotantes, minimizarlas y cambiarles el tamaño desde SeconDex.
                     </>
                   ) : (
                     <>
@@ -517,7 +894,7 @@ export const VirtualMonitorViewport: React.FC<VirtualMonitorViewportProps> = ({
                     <Download className="h-4 w-4" />
                     <span>
                       {deviceInfo?.companionUpdateRequired
-                        ? 'Actualizar SeconDex Companion por USB (v1.4.0)'
+                        ? 'Actualizar SeconDex Companion por USB (v1.6.0)'
                         : 'Instalar SeconDex Companion por USB'}
                     </span>
                   </button>

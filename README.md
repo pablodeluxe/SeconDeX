@@ -16,8 +16,10 @@ Además, incorpora un **Simulador DeX Multiventana** interactivo dentro del prop
 
 ## Características Principales
 
-- **Pantalla virtual secundaria independiente (sin espejo físico)**: crea un display virtual dedicado en Android mediante `overlay_display_devices`, manteniendo libre la pantalla principal del teléfono.
-- **100% libre de `scrcpy`**: toda la comunicación USB, creación de pantalla, captura de cuadros (`screencap -d`), inyección táctil/teclado (`input -d`) y lanzamiento de aplicaciones (`am start`) se ejecuta directamente entre el navegador y el demonio `adbd` del teléfono vía WebUSB.
+- **Pantalla virtual secundaria independiente (sin espejo físico)**:
+  - **Modo Companion Oculto (`com.secondex.companion`)**: detecta automáticamente el servicio APK en el teléfono, ofrece instalarlo por USB si falta (desde binario alojado o `.apk` local) y lo inicia automáticamente para crear un `VirtualDisplay` oculto sin dibujar miniaturas sobre la pantalla del teléfono.
+  - **Modo Overlay ADB (respaldo)**: permite continuar sin APK utilizando `overlay_display_devices`.
+- **100% libre de `scrcpy`**: toda la comunicación USB, creación de pantalla, transferencia APK (`adb.sync`), captura de cuadros (`localabstract:secondex_companion` o `screencap -d`), inyección táctil/teclado (`input -d`) y lanzamiento de aplicaciones (`am start`) se ejecuta directamente entre el navegador y el demonio `adbd` del teléfono vía WebUSB.
 - **Modo Ventanas Libres (Freeform / DeX)**: configura automáticamente las propiedades globales de Android (`enable_freeform_support`, `force_resizable_activities`, `force_desktop_mode_on_external_displays`) y lanza apps con `--windowingMode 5`.
 - **Escritorio translúcido estilo DeX**:
   - Ventanas flotantes arrastrables, redimensionables desde los 8 bordes/esquinas, minimizables, maximizables y con soporte de pantalla completa.
@@ -36,12 +38,13 @@ Además, incorpora un **Simulador DeX Multiventana** interactivo dentro del prop
 - **Navegador**: Google Chrome, Microsoft Edge u Opera (con soporte para WebUSB).
 - **Contexto seguro**: ejecutarse en `HTTPS` o `localhost` y en una **pestaña principal** (no embebida dentro de un `iframe` que restrinja `Permissions-Policy: usb`).
 - **Teléfono Android**:
-  - **Depuración USB** activada en *Opciones de desarrollador*.
+  - **Depuración USB** activada en *Opciones de desarrollador* (y *"Instalar vía USB"* si instalás el Companion APK desde la web en dispositivos Xiaomi/MIUI/HyperOS).
   - Recomendado en Android 11–15 para ventanas flotantes nativas: activar *"Habilitar ventanas libres en pantalla secundaria"* y *"Forzar cambio de tamaño de actividades"* en *Opciones de desarrollador*.
   - En tu PC, asegurarte de que ningún proceso local de `adb` esté reteniendo el puerto USB (si ocurre, ejecutar `adb kill-server`).
 
 ### Para desarrollo local
 - Node.js 20+ (recomendado Node.js 22+)
+- Android Studio o Gradle + Android SDK 34 si deseás compilar `android-companion/` en `public/secondex-companion.apk`.
 
 ---
 
@@ -63,5 +66,7 @@ npm run build
 
 ## Documentación Detallada
 
-- [Documentación Funcional](docs/DOCUMENTACION_FUNCIONAL.md): flujos de usuario, módulos de interfaz, perfiles de pantalla virtual, simulador multiventana y guía de uso.
-- [Documentación Técnica](docs/DOCUMENTACION_TECNICA.md): arquitectura del sistema, protocolo WebUSB/ADB sin `scrcpy`, captura RGBA/PNG, inyección de eventos, modelo de estado y endpoints del servidor.
+- [Documentación Funcional](docs/DOCUMENTACION_FUNCIONAL.md): flujos de usuario, módulos de interfaz, perfiles de pantalla virtual, flujo Companion APK, simulador multiventana y guía de uso.
+- [Documentación Técnica](docs/DOCUMENTACION_TECNICA.md): arquitectura del sistema, protocolo WebUSB/ADB sin `scrcpy`, servicio `com.secondex.companion`, protocolo `SDXF`, inyección de eventos, modelo de estado y endpoints del servidor.
+- [Changelog](CHANGELOG.md): historial versionado de cambios (`1.0.0` → `1.3.0`).
+- [SeconDex Companion APK](android-companion/README.md): código fuente Android y guía de compilación del servicio de display oculto.

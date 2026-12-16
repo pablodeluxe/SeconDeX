@@ -4,6 +4,10 @@ export type ConnectionPhase =
   | 'disconnected'
   | 'requesting_usb'
   | 'authenticating_adb'
+  | 'checking_companion'
+  | 'companion_missing'
+  | 'installing_companion'
+  | 'starting_companion'
   | 'creating_virtual_display'
   | 'streaming'
   | 'error';
@@ -87,6 +91,14 @@ export interface ConnectedDeviceInfo {
   surfaceFlingerId: string | null;
   freeformConfigured: boolean;
   companionInstalled: boolean;
+  companionVersion: string | null;
+  displayMode: 'companion-hidden' | 'adb-overlay' | null;
+}
+
+export interface CompanionApkAvailability {
+  hostedAvailable: boolean;
+  hostedUrl: string;
+  sizeBytes: number | null;
 }
 
 export interface StreamMetrics {

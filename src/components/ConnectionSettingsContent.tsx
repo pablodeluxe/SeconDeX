@@ -1,6 +1,21 @@
-import React, { useState } from 'react';
-import { CheckCircle2, Download, Monitor, Play, Usb, XCircle } from 'lucide-react';
-import type { ConnectedDeviceInfo, ConnectionMode, ConnectionPhase, VirtualDisplayProfile } from '../types/secondex';
+import React, { useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FolderOpen,
+  Monitor,
+  Play,
+  RefreshCw,
+  Usb,
+  XCircle,
+} from 'lucide-react';
+import type {
+  CompanionApkAvailability,
+  ConnectedDeviceInfo,
+  ConnectionMode,
+  ConnectionPhase,
+  VirtualDisplayProfile,
+} from '../types/secondex';
 
 interface ConnectionSettingsContentProps {
   mode: ConnectionMode;
@@ -8,11 +23,14 @@ interface ConnectionSettingsContentProps {
   profile: VirtualDisplayProfile;
   profiles: VirtualDisplayProfile[];
   deviceInfo: ConnectedDeviceInfo | null;
+  companionAvailability: CompanionApkAvailability;
   onUpdateProfile: (profile: VirtualDisplayProfile) => void;
   onConnectUsb: () => void;
   onStartDemo: () => void;
   onDisconnect: () => void;
-  onInstallCompanion: () => void;
+  onInstallHostedCompanion: () => void;
+  onInstallCompanionFile: (file: File) => void;
+  onRecheckCompanion: () => void;
 }
 
 export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps> = ({
@@ -21,16 +39,20 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
   profile,
   profiles,
   deviceInfo,
+  companionAvailability,
   onUpdateProfile,
   onConnectUsb,
   onStartDemo,
   onDisconnect,
-  onInstallCompanion,
+  onInstallHostedCompanion,
+  onInstallCompanionFile,
+  onRecheckCompanion,
 }) => {
   const [customWidth, setCustomWidth] = useState(profile.width);
   const [customHeight, setCustomHeight] = useState(profile.height);
   const [customDpi, setCustomDpi] = useState(profile.dpi);
   const [bitRateMbps, setBitRateMbps] = useState(profile.bitRateMbps);
+  const apkInputRef = useRef<HTMLInputElement | null>(null);
 
   const applyCustomProfile = () => {
     onUpdateProfile({
@@ -48,41 +70,85 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
 
   return (
     <div className="dex-scrollbar flex h-full flex-col gap-5 overflow-y-auto p-5 text-sm">
-      {deviceInfo && mode === 'usb' && phase === 'streaming' && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 text-xs space-y-2">
+      <input
+        ref={apkInputRef}
+        type="file"
+        accept=".apk,application/vnd.android.package-archive"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) onInstallCompanionFile(file);
+        }}
+        className="hidden"
+      />
+
+      {deviceInfo && mode === 'usb' && (phase === 'streaming' || phase === 'companion_missing') && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5 text-xs space-y-2.5">
           <div className="flex items-center justify-between font-semibold text-emerald-300">
-            <span>Dispositivo USB Activo</span>
+            <span>Dispositivo USB Detectado</span>
             <span className="font-mono">Android {deviceInfo.androidVersion}</span>
           </div>
           <div className="grid grid-cols-2 gap-y-1 text-slate-300">
             <span>Modelo: {deviceInfo.model}</span>
             <span className="text-right">
-              Display: {deviceInfo.virtualDisplayId !== null ? `#${deviceInfo.virtualDisplayId}` : 'Activo'}
+              Display:{' '}
+              {deviceInfo.virtualDisplayId !== null
+                ? `#${deviceInfo.virtualDisplayId}`
+                : phase === 'companion_missing'
+                ? 'En espera'
+                : 'Activo'}
             </span>
           </div>
-          <div className="flex items-center justify-between border-t border-emerald-500/20 pt-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/20 pt-2.5 text-[11px]">
             <span className="flex items-center gap-1.5 text-slate-200">
               {deviceInfo.companionInstalled ? (
                 <>
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                  <span>Servicio Companion activo (sin overlay)</span>
+                  <span>
+                    Companion instalado
+                    {deviceInfo.companionVersion ? ` (v${deviceInfo.companionVersion})` : ''} ·{' '}
+                    {deviceInfo.displayMode === 'companion-hidden'
+                      ? 'Display oculto activo'
+                      : 'Listo para iniciar'}
+                  </span>
                 </>
               ) : (
                 <>
                   <XCircle className="h-3.5 w-3.5 text-amber-400" />
-                  <span>Companion no detectado en dispositivo</span>
+                  <span>com.secondex.companion no detectado</span>
                 </>
               )}
             </span>
+
             {!deviceInfo.companionInstalled && (
-              <button
-                type="button"
-                onClick={onInstallCompanion}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 whitespace-nowrap"
-              >
-                <Download className="h-3 w-3" />
-                <span>Instalar Companion</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {companionAvailability.hostedAvailable && (
+                  <button
+                    type="button"
+                    onClick={onInstallHostedCompanion}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-medium text-white hover:bg-emerald-500 whitespace-nowrap"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Instalar APK</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => apkInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 font-medium text-slate-100 hover:bg-white/15 whitespace-nowrap"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                  <span>Cargar .apk</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onRecheckCompanion}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 font-medium text-slate-300 hover:bg-white/10 whitespace-nowrap"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  <span>Reverificar</span>
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -222,7 +288,7 @@ export const ConnectionSettingsContent: React.FC<ConnectionSettingsContentProps>
           <Play className="h-3.5 w-3.5 text-blue-400" />
           <span>Simulador</span>
         </button>
-        {(phase === 'streaming' || mode === 'demo') && (
+        {(phase === 'streaming' || phase === 'companion_missing' || mode === 'demo') && (
           <button
             type="button"
             onClick={onDisconnect}

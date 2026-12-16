@@ -31,6 +31,29 @@ async function startServer() {
     });
   });
 
+  app.get('/api/companion-status', (_req, res) => {
+    const apkPath = path.resolve(__dirname, 'public', 'secondex-companion.apk');
+    let available = false;
+    let sizeBytes: number | null = null;
+    try {
+      if (fs.existsSync(apkPath)) {
+        const stat = fs.statSync(apkPath);
+        if (stat.isFile() && stat.size > 100) {
+          available = true;
+          sizeBytes = stat.size;
+        }
+      }
+    } catch {
+      available = false;
+    }
+    res.json({
+      available,
+      downloadUrl: '/secondex-companion.apk',
+      sizeBytes,
+      packageName: 'com.secondex.companion',
+    });
+  });
+
   app.get('/api/bridge-info', (req, res) => {
     const host = req.headers.host || `localhost:${PORT}`;
     const protocol = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';

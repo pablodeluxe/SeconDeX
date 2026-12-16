@@ -24,14 +24,16 @@
 
 ## 3. Flujos Principales de Uso
 
-### Flujo A: Conexión USB y Creación de Pantalla Virtual
+### Flujo A: Conexión USB, Detección Companion e Inicio del Display Virtual
 1. El usuario abre SeconDex en una pestaña principal de Chrome, Edge u Opera.
 2. En la ventana **Monitor Virtual Secundario**, selecciona el perfil de resolución y DPI deseado y verifica si desea activar automáticamente el soporte de ventanas libres (*Freeform*).
 3. Pulsa **Crear Pantalla Virtual por USB**.
 4. El navegador muestra el selector nativo de dispositivos WebUSB; el usuario elige su teléfono Android.
 5. Si es la primera vez, el teléfono muestra el diálogo *"¿Permitir depuración USB?"*; al aceptarlo, SeconDex guarda la clave RSA localmente en el navegador (`IndexedDB`) para futuras conexiones rápidas.
-6. SeconDex crea el display virtual secundario en Android, descubre su identificador de pantalla y comienza a transmitir los cuadros al lienzo del **Monitor Virtual Secundario**.
-7. Al pulsar **Finalizar**, la sesión se cierra y el display virtual se elimina automáticamente del teléfono.
+6. **Detección de SeconDex Companion APK**: SeconDex consulta al dispositivo si `com.secondex.companion` está instalado:
+   - **Si ya está instalado**: inicia automáticamente el servicio `VirtualDisplayService` en segundo plano para crear una pantalla virtual oculta (sin dibujar miniatura sobre el teléfono) y comienza la transmisión al **Monitor Virtual Secundario**.
+   - **Si NO está instalado**: muestra un aviso interactivo en la ventana principal ofreciendo instalarlo por USB (desde `/secondex-companion.apk` si está alojado o seleccionando un archivo `.apk` compilado desde `android-companion/`), re-verificar el dispositivo o continuar explícitamente en **Modo Overlay ADB** (`overlay_display_devices`).
+7. Al pulsar **Finalizar**, la sesión detiene el servicio Companion (o elimina el overlay ADB) y cierra limpiamente la conexión USB.
 
 ### Flujo B: Lanzamiento y Gestión de Aplicaciones en el Display Virtual
 1. Desde la barra de tareas inferior, el usuario abre el **Lanzador de Aplicaciones** (icono de cuadrícula) o el acceso directo **Apps del Teléfono** en el escritorio.

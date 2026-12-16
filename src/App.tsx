@@ -11,6 +11,7 @@ import {
   type AndroidAppEntry,
   type AndroidKeyCodeValue,
   type CaptureEntry,
+  type CompanionApkAvailability,
   type ConnectedDeviceInfo,
   type ConnectionMode,
   type ConnectionPhase,
@@ -37,6 +38,8 @@ import {
   WALLPAPER_URL,
 } from './data/presets';
 import {
+  checkHostedCompanionApk,
+  COMPANION_HOSTED_APK_URL,
   isWebUsbEnvironmentSupported,
   mapBrowserKeyToAndroid,
   UsbVirtualDisplaySession,
@@ -85,6 +88,12 @@ export default function App() {
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [wallpaperFailed, setWallpaperFailed] = useState(false);
+  const [installProgress, setInstallProgress] = useState<number | null>(null);
+  const [companionAvailability, setCompanionAvailability] = useState<CompanionApkAvailability>({
+    hostedAvailable: false,
+    hostedUrl: COMPANION_HOSTED_APK_URL,
+    sizeBytes: null,
+  });
 
   const [demoState, setDemoState] = useState<DemoVirtualAppState>({
     windows: [
@@ -150,6 +159,7 @@ export default function App() {
   }, [profile]);
 
   useEffect(() => {
+    void checkHostedCompanionApk().then(setCompanionAvailability);
     return () => {
       void usbSessionRef.current?.disconnect();
     };
@@ -269,6 +279,8 @@ export default function App() {
     setMode('usb');
     setPhase('disconnected');
     setPhaseDetail('');
+    setErrorMessage(null);
+    setInstallProgress(null);
     setDeviceInfo(null);
     setMetrics(null);
     setApps(DEFAULT_DEMO_APPS);
@@ -279,6 +291,7 @@ export default function App() {
     await usbSessionRef.current?.disconnect();
     setMode('usb');
     setErrorMessage(null);
+    setInstallProgress(null);
     setMetrics(null);
     openWindow('virtual-monitor');
 
@@ -313,15 +326,80 @@ export default function App() {
     }
   }, [openWindow, profile, showToast]);
 
-  const handleInstallCompanion = useCallback(async () => {
-    const success = await usbSessionRef.current?.installCompanion();
-    if (success) {
-      showToast('SeconDex Companion instalado y servicio iniciado');
-      setDeviceInfo((curr) => (curr ? { ...curr, companionInstalled: true } : null));
-    } else {
-      showToast('No se pudo instalar el Companion. Verificá la conexión USB.');
+  const handleInstallHostedCompanion = useCallback(async () => {
+    if (!usbSessionRef.current) return;
+    setErrorMessage(null);
+    setInstallProgress(0);
+    try {
+      const success = await usbSessionRef.current.installCompanionFromHostedUrl((pct) =>
+        setInstallProgress(pct)
+      );
+      if (success) {
+        showToast('SeconDex Companion instalado y pantalla oculta iniciada');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setPhase((prev) => (prev === 'installing_companion' ? 'companion_missing' : prev));
+      showToast('No se pudo instalar el Companion APK');
+    } finally {
+      setInstallProgress(null);
     }
   }, [showToast]);
+
+  const handleInstallCompanionFile = useCallback(
+    async (file: File) => {
+      if (!usbSessionRef.current) return;
+      setErrorMessage(null);
+      setInstallProgress(0);
+      try {
+        const success = await usbSessionRef.current.installCompanionFromFile(file, (pct) =>
+          setInstallProgress(pct)
+        );
+        if (success) {
+          showToast('SeconDex Companion instalado e iniciado automáticamente');
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setErrorMessage(msg);
+        setPhase((prev) => (prev === 'installing_companion' ? 'companion_missing' : prev));
+        showToast('Error al instalar el archivo APK por USB');
+      } finally {
+        setInstallProgress(null);
+      }
+    },
+    [showToast]
+  );
+
+  const handleRecheckCompanion = useCallback(async () => {
+    if (!usbSessionRef.current) return;
+    setErrorMessage(null);
+    try {
+      const found = await usbSessionRef.current.recheckCompanionAndStart();
+      if (found) {
+        showToast('Companion detectado e iniciado automáticamente');
+      } else {
+        showToast('com.secondex.companion aún no está instalado');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setPhase('companion_missing');
+    }
+  }, [showToast]);
+
+  const handleContinueWithoutCompanion = useCallback(async () => {
+    if (!usbSessionRef.current) return;
+    setErrorMessage(null);
+    try {
+      await usbSessionRef.current.continueWithOverlayDisplay();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(msg);
+      setPhase('disconnected');
+      setPhaseDetail('');
+    }
+  }, []);
 
   const handleStartDemo = useCallback(() => {
     void usbSessionRef.current?.disconnect();
@@ -713,6 +791,8 @@ export default function App() {
           onSelectProfile={setProfile}
           deviceInfo={deviceInfo}
           metrics={metrics}
+          companionAvailability={companionAvailability}
+          installProgress={installProgress}
           canvasRef={canvasRef}
           containerRef={monitorContainerRef}
           ripples={ripples}
@@ -721,6 +801,10 @@ export default function App() {
           copiedUrl={copiedUrl}
           onCopyStandaloneUrl={handleCopyUrl}
           onConnectUsb={() => void handleConnectUsb()}
+          onInstallHostedCompanion={() => void handleInstallHostedCompanion()}
+          onInstallCompanionFile={(file) => void handleInstallCompanionFile(file)}
+          onRecheckCompanion={() => void handleRecheckCompanion()}
+          onContinueWithoutCompanion={() => void handleContinueWithoutCompanion()}
           onStartDemo={handleStartDemo}
           onDisconnect={() => void handleDisconnect()}
           onOpenSettings={() => openWindow('connection')}
@@ -752,11 +836,14 @@ export default function App() {
           profile={profile}
           profiles={VIRTUAL_DISPLAY_PROFILES}
           deviceInfo={deviceInfo}
+          companionAvailability={companionAvailability}
           onUpdateProfile={setProfile}
           onConnectUsb={() => void handleConnectUsb()}
           onStartDemo={handleStartDemo}
           onDisconnect={() => void handleDisconnect()}
-          onInstallCompanion={handleInstallCompanion}
+          onInstallHostedCompanion={() => void handleInstallHostedCompanion()}
+          onInstallCompanionFile={(file) => void handleInstallCompanionFile(file)}
+          onRecheckCompanion={() => void handleRecheckCompanion()}
         />
       </FloatingWindow>
 

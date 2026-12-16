@@ -53,32 +53,41 @@ A diferencia de soluciones que requieren compilar, alojar o empujar un servidor 
 2. **Selección y apertura USB**: `AdbDaemonWebUsbDeviceManager.BROWSER.requestDevice()` solicita acceso al dispositivo Android y `device.connect()` reclama la interfaz ADB USB.
 3. **Handshake RSA**: `AdbWebCredentialStore('SeconDex@Browser')` genera y persiste un par de claves RSA en `IndexedDB` usando Web Crypto API, autenticando con `AdbDaemonTransport.authenticate(...)` e instanciando `new Adb(transport)`.
 
-### 2.2 Creación y Descubrimiento del Display Virtual Secundario
-1. Antes de crear el display secundario, SeconDex toma una instantánea de los displays existentes:
-   - IDs lógicos mediante `dumpsys display | grep -E "Display [0-9]+:|mDisplayId="`.
-   - IDs físicos/virtuales de SurfaceFlinger mediante `dumpsys SurfaceFlinger --display-id`.
-2. Si `profile.forceFreeform` está habilitado, configura mediante `settings put global`:
-   - `enable_freeform_support 1`
-   - `force_resizable_activities 1`
-   - `enable_non_resizable_multi_window 1`
-   - `force_desktop_mode_on_external_displays 1`
-3. Crea el display secundario virtual con la resolución y densidad elegidas:
-   - `settings put global overlay_display_devices "<ancho>x<alto>/<dpi>"`
-4. Espera la inicialización en `SurfaceFlinger`/`DisplayManager` (~850 ms) y compara los IDs posteriores contra la instantánea inicial para aislar:
-   - `logicalDisplayId`: utilizado en comandos `input -d <id>` y `am start --display <id>`.
-   - `surfaceFlingerId`: utilizado en `screencap -d <id>`.
-5. Al desconectar (`disconnect()`), ejecuta `settings delete global overlay_display_devices` para desmontar limpiamente la pantalla virtual del teléfono.
+### 2.2 Detección de SeconDex Companion APK e Instalación por USB
+1. Tras autenticar `new Adb(transport)`, SeconDex pasa a la fase `checking_companion` y consulta:
+   - `pm path com.secondex.companion` (y respaldo `pm list packages com.secondex.companion`)
+   - `dumpsys package com.secondex.companion | grep versionName`
+2. **Si `com.secondex.companion` está instalado**:
+   - Entra en fase `starting_companion`.
+   - Limpia cualquier `overlay_display_devices` previo para que no aparezca miniatura sobre `Display 0`.
+   - Otorga permisos `appops set com.secondex.companion PROJECT_MEDIA allow` y `POST_NOTIFICATION allow`.
+   - Ejecuta `am start-foreground-service -n com.secondex.companion/.VirtualDisplayService --ei width <W> --ei height <H> --ei dpi <DPI>`.
+3. **Si `com.secondex.companion` NO está instalado**:
+   - Pausa en fase `companion_missing` manteniendo abierta la sesión ADB autenticada.
+   - Permite instalar el APK (`public/secondex-companion.apk` si existe o un archivo `.apk` local seleccionado por el usuario):
+     - Valida la cabecera ZIP/APK (`0x50 0x4B 0x03 0x04`).
+     - Transfiere el binario en bloques de 64 KB mediante `adb.sync().write()` hacia `/data/local/tmp/secondex-companion.apk`.
+     - Ejecuta `pm install -r -t -g /data/local/tmp/secondex-companion.apk` y elimina el archivo temporal.
+     - Reverifica el paquete e inicia automáticamente `VirtualDisplayService`.
+   - O bien permite continuar explícitamente con el modo `overlay_display_devices`.
 
-### 2.3 Flujo de Video por ADB (`screencap -d`)
-El bucle asíncrono `runAdbFrameLoop()` captura cuadros únicamente del display virtual secundario:
-1. **Modo rápido sin compresión (`ADB RGBA`)**:
-   - Ejecuta `screencap -d <captureId>` por el canal binario `adb.subprocess.noneProtocol.spawnWait(...)`.
-   - Lee la cabecera little-endian (`width`, `height`, `format`, y opcionalmente `dataspace` en cabeceras de 16 bytes vs 12 bytes).
-   - Valida `format === 1` (`RGBA_8888`) o `format === 5` (`RGBX_8888`, forzando canal alfa a `255`), construye `ImageData` y dibuja directamente sobre `<canvas>` con `ctx.putImageData()`.
-2. **Fallback automático (`ADB PNG`)**:
-   - Si el dispositivo devuelve un formato de píxel no estándar, cambia automáticamente a `screencap -d <captureId> -p`, decodifica el buffer PNG con `createImageBitmap()` y lo dibuja en el `<canvas>`.
+### 2.3 Protocolo Companion (`SDXF`) y Creación de Display Virtual
+1. **Servicio Android (`android-companion/`)**:
+   - `VirtualDisplayService` crea un `ImageReader` (`RGBA_8888`) y registra un `VirtualDisplay` oculto mediante `DisplayManager.createVirtualDisplay(...)`.
+   - Abre un `LocalServerSocket("secondex_companion")` accesible desde WebUSB mediante `adb.createSocket('localabstract:secondex_companion')`.
+   - Emite paquetes binarios con cabecera `SDXF` de 24 bytes:
+     `[4B magic 'SDXF'][4B displayId][4B width][4B height][4B format (0=Announce, 1=JPEG, 2=RGBA)][4B payloadLength][payload...]`.
+2. **Modo Respaldo Overlay ADB (`overlay_display_devices`)**:
+   - Toma instantánea previa de IDs lógicos (`dumpsys display`) y de SurfaceFlinger (`dumpsys SurfaceFlinger --display-id`).
+   - Si `profile.forceFreeform` está habilitado, aplica `enable_freeform_support`, `force_resizable_activities`, `enable_non_resizable_multi_window` y `force_desktop_mode_on_external_displays`.
+   - Ejecuta `settings put global overlay_display_devices "<ancho>x<alto>/<dpi>"` y aísla el nuevo `logicalDisplayId` y `surfaceFlingerId`.
+   - Al desconectar (`disconnect()`), detiene `VirtualDisplayService` o elimina `overlay_display_devices`.
 
-### 2.4 Inyección de Entrada y Lanzamiento Freeform
+### 2.4 Flujo de Video (`Companion Socket` / `screencap -d`)
+- **Canal principal Companion (`SDXF`)**: lee cuadros JPEG directamente desde `localabstract:secondex_companion` y los renderiza con `createImageBitmap()` sobre `<canvas>`.
+- **Canal ADB (`ADB RGBA` -> `ADB PNG` fallback)**: si se usa modo Overlay ADB o si el socket cierra manteniendo el display oculto activo, `runAdbFrameLoop()` ejecuta `screencap -d <captureId>` (`RGBA_8888` / `RGBX_8888`) con respaldo `screencap -d <captureId> -p`.
+
+### 2.5 Inyección de Entrada y Lanzamiento Freeform
 - **Puntero y gestos**:
   - `down` -> `up` (< 10 px): `input -d <logicalId> tap <x> <y>`
   - Arrastre (≥ 10 px): `input -d <logicalId> swipe <x1> <y1> <x2> <y2> <durationMs>`
@@ -100,19 +109,20 @@ El bucle asíncrono `runAdbFrameLoop()` captura cuadros únicamente del display 
 
 | Módulo | Responsabilidad |
 | :--- | :--- |
-| `server.ts` | Servidor Express en puerto `3000`, endpoint `/api/health`, `/api/bridge-info`, canal WebSocket `/ws/adb-bridge` y middleware Vite en desarrollo / archivos estáticos `dist/` en producción. |
-| `src/services/usbVirtualDisplay.ts` | Clase `UsbVirtualDisplaySession`, gestión de ciclo de vida WebUSB/ADB, captura RGBA/PNG, inyección de entrada y mapeo de teclas. |
-| `src/types/secondex.ts` | Interfaces de estado, tipos de ventanas flotantes, perfiles de display virtual, constantes `AndroidKey` y estado del simulador multiventana. |
+| `android-companion/` | Proyecto Android nativo (`com.secondex.companion`) con `VirtualDisplayService.java`, `MainActivity.java` y compilación Gradle sin dependencias externas. |
+| `server.ts` | Servidor Express en puerto `3000`, endpoints `/api/health`, `/api/companion-status`, `/api/bridge-info`, canal WebSocket `/ws/adb-bridge` y middleware Vite / estáticos `dist/`. |
+| `src/services/usbVirtualDisplay.ts` | Clase `UsbVirtualDisplaySession`, detección de Companion, transferencia APK (`adb.sync`), instalación `pm install`, socket `SDXF`, captura RGBA/PNG e inyección de entrada. |
+| `src/types/secondex.ts` | Interfaces de estado, fases Companion, tipos de ventanas flotantes, perfiles de display virtual, constantes `AndroidKey` y estado del simulador multiventana. |
 | `src/data/presets.ts` | Perfiles predefinidos de resolución/DPI, catálogo inicial de aplicaciones y geometría inicial de ventanas flotantes. |
-| `src/App.tsx` | Orquestador principal del escritorio DeX, gestor de ventanas, estado de conexión USB/simulador, teclado físico, capturas y notificaciones. |
+| `src/App.tsx` | Orquestador principal del escritorio DeX, gestor de ventanas, ciclo Companion/USB/simulador, teclado físico, capturas y notificaciones. |
 | `src/components/FloatingWindow.tsx` | Ventana translúcida reutilizable con arrastre, redimensionamiento de 8 direcciones, minimizado, maximizado y enfoque por `zIndex`. |
-| `src/components/VirtualMonitorViewport.tsx` | Contenedor del monitor virtual secundario, selector de perfil, gestión de contexto `iframe`, canvas interactivo USB y montaje del simulador. |
+| `src/components/VirtualMonitorViewport.tsx` | Contenedor del monitor virtual secundario, flujo visible de detección e instalación de Companion APK, canvas interactivo USB y simulador. |
 | `src/components/DemoVirtualDesktop.tsx` | Escritorio DeX simulado con múltiples ventanas flotantes simultáneas (arrastre, 8-resize, minimizar, maximizar, cerrar), lanzador interno y barra de tareas propia. |
 | `src/components/DexTaskbar.tsx` | Barra de tareas inferior fija (`56px`) con lanzador, dock de ventanas, controles Android, accesos a herramientas y reloj tabular. |
 | `src/components/DexAppLauncher.tsx` | Menú emergente translúcido de búsqueda y lanzamiento de apps Android hacia el display virtual y utilidades de SeconDex. |
 | `src/components/VirtualKeyboardPanel.tsx` | Teclado virtual QWERTY en español con teclas de sistema Android. |
 | `src/components/TrackpadPanel.tsx` | Superficie táctil relativa, gestos rápidos y navegación Android. |
-| `src/components/ConnectionSettingsContent.tsx` | Panel de configuración avanzada de resolución, DPI, Freeform y diagnóstico de dispositivo. |
+| `src/components/ConnectionSettingsContent.tsx` | Panel de configuración avanzada de resolución, DPI, Freeform, estado Companion y diagnóstico de dispositivo. |
 | `src/components/UtilityPanels.tsx` | Paneles flotantes de `ClipboardPanel` y `CapturesPanel`. |
 
 ---
@@ -129,6 +139,7 @@ El bucle asíncrono `runAdbFrameLoop()` captura cuadros únicamente del display 
 
 ### Endpoints HTTP / WebSocket (`server.ts`)
 - `GET /api/health` -> Devuelve `{ ok: true, mode: "pure-adb-webusb" }`.
+- `GET /api/companion-status` -> Verifica si existe `public/secondex-companion.apk` y devuelve disponibilidad, URL y tamaño.
 - `GET /api/bridge-info` -> Devuelve el endpoint WebSocket de sala puente y comando `adb reverse`.
 - `WS /ws/adb-bridge?room=<CODIGO>&role=<host|client>` -> Canal de retransmisión binario/JSON por sala para puentes ADB opcionales.
 

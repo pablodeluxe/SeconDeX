@@ -2,18 +2,33 @@
 
 Todas las modificaciones, características y versiones de SeconDex quedan registradas en este documento.
 
+## [1.3.0] — 2026-12-15
+### Añadido
+- **Proyecto Android Companion APK real (`android-companion/`)**:
+  - Implementación nativa de `com.secondex.companion` (`VirtualDisplayService.java`, `MainActivity.java`, `AndroidManifest.xml`, Gradle Kotlin DSL y workflow CI `.github/workflows/build-companion-apk.yml`).
+  - Creación de `VirtualDisplay` oculto mediante `DisplayManager` + `ImageReader` sin dibujar miniaturas sobre la pantalla principal del teléfono.
+  - Servidor de socket abstracto `localabstract:secondex_companion` con protocolo binario `SDXF` (anuncio automático de `displayId` y flujo JPEG de cuadros).
+- **Detección, Oferta de Instalación e Inicio Automático visibles en el Monitor Virtual**:
+  - Nueva fase explícita `checking_companion` con verificación real vía `pm path com.secondex.companion` y lectura de versión (`dumpsys package`).
+  - Nueva pantalla interactiva `companion_missing` dentro de `VirtualMonitorViewport` que informa la ausencia del Companion y ofrece:
+    1. Instalación directa de `/secondex-companion.apk` cuando está publicado en `public/`.
+    2. Selector de archivo `.apk` local para transferir e instalar por USB vía `adb.sync()` + `pm install -r -t`.
+    3. Re-verificación rápida y opción explícita de continuar con **Modo Overlay ADB**.
+  - Inicio automático de `VirtualDisplayService` (`starting_companion`) al detectar o completar la instalación, otorgando `appops PROJECT_MEDIA allow` vía ADB.
+- **Endpoint `/api/companion-status`** en `server.ts` para verificar si `public/secondex-companion.apk` se encuentra disponible.
+
+### Corregido
+- Eliminado el stub anterior de `installCompanion()` y el salto silencioso hacia `overlay_display_devices` sin informar ni ofrecer la instalación en la ventana principal del monitor.
+
+---
+
 ## [1.2.0] — 2026-12-15
 ### Añadido
-- **Servicio Companion APK para Android**:
-  - Detección automática del paquete `com.secondex.companion` al conectar por WebUSB (`pm list packages`).
-  - Inicio automático del servicio de virtualización de display en modo oculto (`am start-foreground-service`) al conectar dispositivos que cuentan con el Companion instalado.
-  - Opción de instalación guiada desde el panel de configuración USB de la interfaz para dispositivos que aún no lo posean.
-- **Registro de Versionado Documentado (`CHANGELOG.md`)**:
-  - Historial formal de cambios para trazabilidad de desarrollos.
+- **Integración inicial de Companion APK y Versionado Documentado (`CHANGELOG.md`)**.
+- Actualización de la documentación funcional y técnica con el enlace de producción (`https://secondex.vercel.app/`).
 
 ### Modificado
-- Integración pura vía WebUSB/ADB nativo sin requerir scrcpy ni binarios externos en el servidor.
-- Actualización de la documentación funcional y técnica con el enlace de producción (`https://secondex.vercel.app/`).
+- Integración pura vía WebUSB/ADB nativo sin requerir `scrcpy` ni binarios externos en el servidor.
 
 ---
 
